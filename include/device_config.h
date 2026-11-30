@@ -1,0 +1,17 @@
+#pragma once
+
+// Keep device-specific credentials in the ignored device_config.local.h file.
+#if __has_include("device_config.local.h")
+#include "device_config.local.h"
+#else
+#include <stdint.h>
+
+static const char WIFI_SSID[] = "SET_WIFI_SSID";
+static const char WIFI_PASSWORD[] = "SET_WIFI_PASSWORD";
+static const char MQTT_BROKER_HOST[] = "SET_MQTT_HOST";
+static const uint16_t MQTT_BROKER_PORT = 8883;
+static const char MQTT_USERNAME[] = "SET_MQTT_USERNAME";
+static const char MQTT_PASSWORD[] = "SET_MQTT_PASSWORD";
+static const char MQTT_DEVICE_ID[] = "SET_MQTT_DEVICE_ID";
+static const char MQTT_ROOT_CA[] = "";
+#endif

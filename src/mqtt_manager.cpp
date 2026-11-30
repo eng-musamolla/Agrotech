@@ -1,0 +1,390 @@
+#include "mqtt_manager.h"
+
+#include "device_config.h"
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <esp_heap_caps.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+namespace agrotech
+{
+namespace
+{
+
+const unsigned long WifiRetryIntervalMs = 10000;
+const unsigned long MqttRetryIntervalMs = 5000;
+const unsigned long NtpRetryIntervalMs = 30000;
+const time_t MinimumValidEpochSeconds = 1760000000;
+
+bool isConfigured(const char *value, const char *placeholder)
+{
+  return value != nullptr && value[0] != '\0' && strcmp(value, placeholder) != 0;
+}
+
+bool wifiConfigured()
+{
+  return isConfigured(WIFI_SSID, "SET_WIFI_SSID") &&
+         isConfigured(WIFI_PASSWORD, "SET_WIFI_PASSWORD");
+}
+
+bool mqttConfigured()
+{
+  return isConfigured(MQTT_BROKER_HOST, "SET_MQTT_HOST") &&
+         isConfigured(MQTT_USERNAME, "SET_MQTT_USERNAME") &&
+         isConfigured(MQTT_PASSWORD, "SET_MQTT_PASSWORD") &&
+         MQTT_ROOT_CA[0] != '\0';
+}
+
+} // namespace
+
+MqttManager *MqttManager::activeManager_ = nullptr;
+
+MqttManager::MqttManager() : mqttClient_(tlsClient_)
+{
+}
+
+void MqttManager::begin(RelayController &relays)
+{
+  activeManager_ = this;
+  relays_ = &relays;
+
+  WiFi.mode(WIFI_STA);
+  // Use the hostname, not a resolved IP, so TLS can verify the certificate SAN.
+  mqttClient_.setServer(MQTT_BROKER_HOST, MQTT_BROKER_PORT);
+  mqttClient_.setCallback(dispatchMessage);
+  mqttClient_.setBufferSize(512);
+  mqttClient_.setKeepAlive(45);
+  mqttClient_.setSocketTimeout(5);
+
+  if (mqttConfigured())
+    tlsClient_.setCACert(MQTT_ROOT_CA);
+  else
+  {
+    Serial.println("MQTT configuration incomplete:");
+    if (!isConfigured(MQTT_BROKER_HOST, "SET_MQTT_HOST"))
+      Serial.println("- Set MQTT_BROKER_HOST in include/device_config.local.h.");
+    if (!isConfigured(MQTT_USERNAME, "SET_MQTT_USERNAME"))
+      Serial.println("- Set MQTT_USERNAME in include/device_config.local.h.");
+    if (!isConfigured(MQTT_PASSWORD, "SET_MQTT_PASSWORD"))
+      Serial.println("- Set MQTT_PASSWORD in include/device_config.local.h.");
+    if (MQTT_ROOT_CA[0] == '\0')
+      Serial.println("- Add the broker CA certificate PEM to MQTT_ROOT_CA in include/device_config.local.h.");
+  }
+
+  if (wifiConfigured())
+  {
+    lastWifiAttempt_ = millis() - WifiRetryIntervalMs;
+    maintainWifi();
+  }
+  else
+  {
+    Serial.println("Wi-Fi config incomplete; edit include/device_config.local.h.");
+  }
+}
+
+void MqttManager::loop()
+{
+  maintainWifi();
+  maintainSystemTime();
+  maintainMqtt();
+  mqttClient_.loop();
+}
+
+void MqttManager::setLatestReadings(const SensorReadings &readings)
+{
+  latestReadings_ = readings;
+}
+
+bool MqttManager::wifiConnected() const
+{
+  return WiFi.status() == WL_CONNECTED;
+}
+
+bool MqttManager::connected()
+{
+  return mqttClient_.connected();
+}
+
+void MqttManager::makeRelayTopic(char *topic, size_t topicSize, size_t channel,
+                                 const char *suffix) const
+{
+  snprintf(topic, topicSize, "agrotech/%s/relay/%u/%s",
+           MQTT_DEVICE_ID, static_cast<unsigned int>(channel + 1), suffix);
+}
+
+void MqttManager::makeConfigTopic(char *topic, size_t topicSize) const
+{
+  snprintf(topic, topicSize, "agrotech/%s/config", MQTT_DEVICE_ID);
+}
+
+void MqttManager::publishRelayState(size_t channel, bool isOn)
+{
+  if (channel >= RelayController::Count || !mqttClient_.connected())
+    return;
+
+  char topic[128];
+  makeRelayTopic(topic, sizeof(topic), channel, "state");
+  if (!mqttClient_.publish(topic, isOn ? "ON" : "OFF", true))
+    Serial.printf("Failed to publish state for relay %u.\n",
+                  static_cast<unsigned int>(channel + 1));
+}
+
+void MqttManager::publishAllRelayStates()
+{
+  if (relays_ == nullptr)
+    return;
+
+  for (size_t channel = 0; channel < RelayController::Count; ++channel)
+    publishRelayState(channel, relays_->state(channel));
+}
+
+void MqttManager::publishTelemetry(const SensorReadings &readings)
+{
+  if (!mqttClient_.connected())
+  {
+    const unsigned long now = millis();
+    if (now - lastTelemetrySkipLog_ >= 10000)
+    {
+      Serial.println("Telemetry not sent: MQTT is disconnected.");
+      lastTelemetrySkipLog_ = now;
+    }
+    return;
+  }
+
+  char dhtTemperatureText[16];
+  char humidityText[16];
+  char temperature1Text[16];
+  char temperature2Text[16];
+
+  if (isnan(readings.dhtTemperature))
+    strcpy(dhtTemperatureText, "null");
+  else
+    snprintf(dhtTemperatureText, sizeof(dhtTemperatureText), "%.1f",
+             readings.dhtTemperature);
+
+  if (isnan(readings.humidity))
+    strcpy(humidityText, "null");
+  else
+    snprintf(humidityText, sizeof(humidityText), "%.1f", readings.humidity);
+
+  if (isnan(readings.ds18b20_1))
+    strcpy(temperature1Text, "null");
+  else
+    snprintf(temperature1Text, sizeof(temperature1Text), "%.1f",
+             readings.ds18b20_1);
+
+  if (isnan(readings.ds18b20_2))
+    strcpy(temperature2Text, "null");
+  else
+    snprintf(temperature2Text, sizeof(temperature2Text), "%.1f",
+             readings.ds18b20_2);
+
+  char payload[192];
+  snprintf(payload, sizeof(payload),
+           "{\"dht_temp_c\":%s,\"humidity_pct\":%s,"
+           "\"ds18b20_1_c\":%s,\"ds18b20_2_c\":%s}",
+           dhtTemperatureText, humidityText, temperature1Text, temperature2Text);
+
+  char topic[96];
+  snprintf(topic, sizeof(topic), "agrotech/%s/telemetry", MQTT_DEVICE_ID);
+  if (!mqttClient_.publish(topic, payload, false))
+  {
+    Serial.println("Failed to publish sensor telemetry.");
+    return;
+  }
+
+  Serial.print("Telemetry published to ");
+  Serial.print(topic);
+  Serial.print(": ");
+  Serial.println(payload);
+}
+
+void MqttManager::maintainWifi()
+{
+  const bool connectedNow = wifiConnected();
+  if (connectedNow && !wifiWasConnected_)
+  {
+    Serial.print("Wi-Fi connected; IPv4 address: ");
+    Serial.println(WiFi.localIP());
+  }
+  else if (!connectedNow && wifiWasConnected_)
+  {
+    Serial.println("Wi-Fi disconnected.");
+  }
+  wifiWasConnected_ = connectedNow;
+
+  if (!wifiConfigured() || connectedNow)
+    return;
+
+  const unsigned long now = millis();
+  if (now - lastWifiAttempt_ < WifiRetryIntervalMs)
+    return;
+
+  lastWifiAttempt_ = now;
+  Serial.println("Connecting to Wi-Fi...");
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+}
+
+void MqttManager::maintainSystemTime()
+{
+  if (!wifiConnected())
+    return;
+
+  const time_t currentTime = time(nullptr);
+  if (currentTime >= MinimumValidEpochSeconds)
+  {
+    if (!timeSynchronized_)
+    {
+      timeSynchronized_ = true;
+      struct tm utcTime;
+      gmtime_r(&currentTime, &utcTime);
+      Serial.printf("System time synchronized (UTC): %04d-%02d-%02d %02d:%02d:%02d.\n",
+                    utcTime.tm_year + 1900, utcTime.tm_mon + 1, utcTime.tm_mday,
+                    utcTime.tm_hour, utcTime.tm_min, utcTime.tm_sec);
+    }
+    return;
+  }
+
+  timeSynchronized_ = false;
+  const unsigned long now = millis();
+  if (lastNtpAttempt_ != 0 && now - lastNtpAttempt_ < NtpRetryIntervalMs)
+    return;
+
+  lastNtpAttempt_ = now == 0 ? 1 : now;
+  Serial.println("Requesting system time from NTP; MQTT TLS will wait for sync.");
+  configTime(0, 0, "pool.ntp.org", "time.cloudflare.com", "time.google.com");
+}
+
+void MqttManager::maintainMqtt()
+{
+  if (!wifiConnected() || !timeSynchronized_ ||
+      !mqttConfigured() || mqttClient_.connected())
+    return;
+
+  const unsigned long now = millis();
+  if (now - lastMqttAttempt_ < MqttRetryIntervalMs)
+    return;
+
+  lastMqttAttempt_ = now;
+  char statusTopic[96];
+  snprintf(statusTopic, sizeof(statusTopic), "agrotech/%s/status", MQTT_DEVICE_ID);
+
+  IPAddress brokerAddress;
+  if (WiFi.hostByName(MQTT_BROKER_HOST, brokerAddress) != 1)
+  {
+    Serial.printf("MQTT DNS lookup failed for %s.\n", MQTT_BROKER_HOST);
+    return;
+  }
+  Serial.print("MQTT broker IPv4 address: ");
+  Serial.println(brokerAddress);
+  Serial.printf("ESP32 system epoch before TLS: %ld\n",
+                static_cast<long>(time(nullptr)));
+  Serial.printf("Internal heap before TLS: free=%u, largest block=%u bytes.\n",
+                static_cast<unsigned int>(ESP.getFreeHeap()),
+                static_cast<unsigned int>(
+                    heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+
+  Serial.printf("Connecting to MQTT broker %s:%u...\n",
+                MQTT_BROKER_HOST, static_cast<unsigned int>(MQTT_BROKER_PORT));
+  if (!mqttClient_.connect(MQTT_DEVICE_ID, MQTT_USERNAME, MQTT_PASSWORD,
+                           statusTopic, 1, true, "offline"))
+  {
+    Serial.printf("MQTT connection failed, state=%d\n", mqttClient_.state());
+    char tlsError[128] = {};
+    const int tlsErrorCode = tlsClient_.lastError(tlsError, sizeof(tlsError));
+    Serial.printf("TLS/socket error: %d (%s)\n", tlsErrorCode, tlsError);
+    return;
+  }
+
+  char commandTopic[96];
+  snprintf(commandTopic, sizeof(commandTopic),
+           "agrotech/%s/relay/+/set", MQTT_DEVICE_ID);
+  if (!mqttClient_.subscribe(commandTopic, 1))
+  {
+    Serial.println("Failed to subscribe to relay command topic.");
+    mqttClient_.disconnect();
+    return;
+  }
+
+  char configTopic[96];
+  makeConfigTopic(configTopic, sizeof(configTopic));
+  if (!mqttClient_.subscribe(configTopic, 1))
+  {
+    Serial.println("Failed to subscribe to server relay config.");
+    mqttClient_.disconnect();
+    return;
+  }
+
+  if (!mqttClient_.publish(statusTopic, "online", true))
+    Serial.println("Failed to publish device online status.");
+  publishAllRelayStates();
+  Serial.println("MQTT connected; relay command subscription active.");
+  Serial.print("Listening for relay commands on ");
+  Serial.println(commandTopic);
+  Serial.print("Listening for relay config on ");
+  Serial.println(configTopic);
+}
+
+void MqttManager::acknowledgeConfig(const char *status)
+{
+  if (!mqttClient_.connected())
+    return;
+
+  char topic[96];
+  snprintf(topic, sizeof(topic), "agrotech/%s/config/ack", MQTT_DEVICE_ID);
+  if (!mqttClient_.publish(topic, status, false))
+    Serial.println("Failed to publish config acknowledgement.");
+}
+
+void MqttManager::dispatchMessage(char *topic, uint8_t *payload, unsigned int length)
+{
+  if (activeManager_ != nullptr)
+    activeManager_->handleMessage(topic, payload, length);
+}
+
+void MqttManager::handleMessage(char *topic, uint8_t *payload, unsigned int length)
+{
+  char configTopic[96];
+  makeConfigTopic(configTopic, sizeof(configTopic));
+  if (strcmp(topic, configTopic) == 0)
+  {
+    const bool accepted = relays_ != nullptr &&
+                          relays_->applyConfigJson(payload, length);
+    acknowledgeConfig(accepted ? "accepted" : "rejected");
+    if (accepted)
+      relays_->evaluateAutomation(latestReadings_);
+    return;
+  }
+
+  char expectedTopic[128];
+  for (size_t channel = 0; channel < RelayController::Count; ++channel)
+  {
+    makeRelayTopic(expectedTopic, sizeof(expectedTopic), channel, "set");
+    if (strcmp(topic, expectedTopic) != 0)
+      continue;
+
+    char command[8];
+    if (length == 0 || length >= sizeof(command))
+    {
+      Serial.println("Rejected relay command: invalid length.");
+      return;
+    }
+
+    memcpy(command, payload, length);
+    command[length] = '\0';
+    if (strcmp(command, "ON") == 0)
+      relays_->applyManualCommand(channel, true, "MQTT");
+    else if (strcmp(command, "OFF") == 0)
+      relays_->applyManualCommand(channel, false, "MQTT");
+    else
+      Serial.println("Rejected relay command: expected ON or OFF.");
+    return;
+  }
+
+  Serial.println("Ignored MQTT message for an unknown relay topic.");
+}
+
+} // namespace agrotech
