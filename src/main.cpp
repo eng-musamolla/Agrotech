@@ -63,9 +63,9 @@ void setup()
     bluetooth.begin();
   else
     Serial.println("Bluetooth disabled for MQTT TLS memory diagnostic.");
+  relays.setStateCallback(onRelayStateChanged);
   relays.begin();
   sensors.begin();
-  relays.setStateCallback(onRelayStateChanged);
   if (BluetoothEnabled)
   {
     bluetooth.updateRelayStates(relays, false);

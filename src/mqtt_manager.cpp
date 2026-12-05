@@ -17,6 +17,8 @@ namespace
 const unsigned long WifiRetryIntervalMs = 10000;
 const unsigned long MqttRetryIntervalMs = 5000;
 const unsigned long NtpRetryIntervalMs = 30000;
+const unsigned long StatusReportIntervalMs = 30000;
+const unsigned long RelayStateReportIntervalMs = 20000;
 const time_t MinimumValidEpochSeconds = 1760000000;
 
 bool isConfigured(const char *value, const char *placeholder)
@@ -91,6 +93,15 @@ void MqttManager::loop()
   maintainSystemTime();
   maintainMqtt();
   mqttClient_.loop();
+  if (mqttClient_.connected() &&
+      millis() - lastRelayStateReport_ >= RelayStateReportIntervalMs)
+  {
+    lastRelayStateReport_ = millis();
+    publishAllRelayStates();
+  }
+  if (mqttClient_.connected() &&
+      millis() - lastStatusReport_ >= StatusReportIntervalMs)
+    publishOnlineStatus();
 }
 
 void MqttManager::setLatestReadings(const SensorReadings &readings)
@@ -137,8 +148,24 @@ void MqttManager::publishAllRelayStates()
   if (relays_ == nullptr)
     return;
 
+  relays_->reportAllStates(false);
   for (size_t channel = 0; channel < RelayController::Count; ++channel)
     publishRelayState(channel, relays_->state(channel));
+}
+
+void MqttManager::publishOnlineStatus()
+{
+  if (!mqttClient_.connected())
+    return;
+
+  lastStatusReport_ = millis();
+  char statusTopic[96];
+  snprintf(statusTopic, sizeof(statusTopic), "agrotech/%s/status", MQTT_DEVICE_ID);
+  if (!mqttClient_.publish(statusTopic, "online", true))
+  {
+    Serial.println("Failed to publish device online status.");
+    return;
+  }
 }
 
 void MqttManager::publishTelemetry(const SensorReadings &readings)
@@ -318,9 +345,9 @@ void MqttManager::maintainMqtt()
     return;
   }
 
-  if (!mqttClient_.publish(statusTopic, "online", true))
-    Serial.println("Failed to publish device online status.");
+  publishOnlineStatus();
   publishAllRelayStates();
+  lastRelayStateReport_ = millis();
   Serial.println("MQTT connected; relay command subscription active.");
   Serial.print("Listening for relay commands on ");
   Serial.println(commandTopic);
@@ -353,9 +380,9 @@ void MqttManager::handleMessage(char *topic, uint8_t *payload, unsigned int leng
   {
     const bool accepted = relays_ != nullptr &&
                           relays_->applyConfigJson(payload, length);
-    acknowledgeConfig(accepted ? "accepted" : "rejected");
     if (accepted)
       relays_->evaluateAutomation(latestReadings_);
+    acknowledgeConfig(accepted ? "accepted" : "rejected");
     return;
   }
 

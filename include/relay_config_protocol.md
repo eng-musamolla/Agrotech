@@ -61,20 +61,48 @@ agrotech/{deviceId}/relay/{channel}/state
 Commands carry `ON` or `OFF` and must not be retained. In auto mode, a manual
 command temporarily overrides automation until a new config is received or
 the device reboots. Publish a new retained config to clear that override.
-Relay states are retained and published by the device.
+Relay states are retained and published by the device after GPIO output
+readback. The board republishes all four output states every 20 seconds while
+MQTT is connected so consumers can detect stale reports. Device online status
+is refreshed every 30 seconds while MQTT is connected.
+
+Relay output pins are GPIO 14, 27, 26, and 25 for channels 1 through 4,
+respectively. Outputs are active LOW: LOW is board-reported ON and HIGH is
+board-reported OFF. This mapping must match the installed relay board wiring.
 
 The backend should subscribe to
 `agrotech/{deviceId}/relay/+/state` and forward each reported state to the app
 over its live-update channel (WebSocket, SSE, or equivalent). Display this
-reported state, not just the requested command. These reports confirm the
-ESP32's commanded GPIO state; without relay-contact feedback wiring, they do not
-prove that the physical relay contacts or connected load actually switched.
+board-reported GPIO output, not the requested command or configured state.
+The existing state payload is only `ON` or `OFF`; the backend timestamps
+receipt and discards older reports that complete out of order. MQTT retained
+replays are marked stale until a live board report arrives. Reports older than
+60 seconds, missing reports, and reports from offline devices are not presented
+as current. The existing command and state payloads have no command ID or
+board sequence number. Without relay-contact feedback wiring, GPIO readback
+does not prove that the physical relay contacts or connected load actually
+switched.
 
 The device publishes `accepted` or `rejected` to
-`agrotech/{deviceId}/config/ack` after processing configuration. Update MQTT
-ACLs so the device can subscribe to its config topic and publish its config
-acknowledgement; the server must publish the retained config and subscribe to
-the acknowledgement, status, relay-state, and telemetry topics.
+`agrotech/{deviceId}/config/ack` after processing configuration. `accepted`
+means the complete config passed firmware validation, was committed to ESP32
+non-volatile storage, and was applied to the local relay controller;
+`rejected` means validation or persistence failed and the previous saved
+configuration remains active, or safe OFF defaults remain active when no
+saved config exists. A successful MQTT publish is not confirmation that the
+board saved the config. The acknowledgement has no configuration ID, so
+clients must not attribute an ACK to a specific publish or report the latest
+config as saved based only on an uncorrelated ACK.
+
+The firmware stores two checksummed configuration records in the ESP32 NVS
+partition and loads the newest valid record at boot. An interrupted or invalid
+record falls back to the previous valid record. If neither record is valid,
+all relays remain OFF until a valid config is saved. Automatic relay behavior
+continues to use local sensor readings without Wi-Fi, backend, or MQTT; new
+remote commands still require connectivity. Update MQTT ACLs so the device can
+subscribe to its config topic and publish its config acknowledgement; the
+server must publish the retained config and subscribe to the acknowledgement,
+status, relay-state, and telemetry topics.
   
 ## Local Bluetooth LE
 

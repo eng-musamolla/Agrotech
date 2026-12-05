@@ -29,6 +29,7 @@ private:
   void maintainWifi();
   void maintainSystemTime();
   void maintainMqtt();
+  void publishOnlineStatus();
   void acknowledgeConfig(const char *status);
   void makeRelayTopic(char *topic, size_t topicSize, size_t channel,
                       const char *suffix) const;
@@ -42,6 +43,8 @@ private:
   unsigned long lastWifiAttempt_ = 0;
   unsigned long lastNtpAttempt_ = 0;
   unsigned long lastMqttAttempt_ = 0;
+  unsigned long lastStatusReport_ = 0;
+  unsigned long lastRelayStateReport_ = 0;
   unsigned long lastTelemetrySkipLog_ = 0;
   bool wifiWasConnected_ = false;
   bool timeSynchronized_ = false;
