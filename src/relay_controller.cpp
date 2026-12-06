@@ -329,6 +329,25 @@ bool RelayController::state(size_t channel) const
   return channel < Count && states_[channel];
 }
 
+const char *RelayController::operatingMode() const
+{
+  bool automaticEnabled = false;
+  bool manualEnabled = false;
+  for (size_t channel = 0; channel < Count; ++channel)
+  {
+    if (!configs_[channel].configured || !configs_[channel].enabled)
+      continue;
+    if (configs_[channel].automatic && !manualOverrides_[channel])
+      automaticEnabled = true;
+    else
+      manualEnabled = true;
+  }
+
+  if (automaticEnabled && manualEnabled)
+    return "MIXED";
+  return automaticEnabled ? "AUTO" : "MANUAL";
+}
+
 void RelayController::reportAllStates(bool forceReport)
 {
   for (size_t channel = 0; channel < Count; ++channel)

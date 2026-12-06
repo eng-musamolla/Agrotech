@@ -80,8 +80,7 @@ void loop()
 {
   mqtt.loop();
   if (BluetoothEnabled)
-    bluetooth.loop(latestReadings, relays,
-                   mqtt.wifiConnected(), mqtt.connected());
+    bluetooth.loop(latestReadings, relays, mqtt);
   updateStatusLed();
   display.update(latestReadings, relays, mqtt.wifiConnected(),
                  mqtt.connected(), bluetooth.connected(), bluetooth.passkey(),

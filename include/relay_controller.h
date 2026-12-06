@@ -23,6 +23,7 @@ public:
   bool applyConfigJson(const uint8_t *payload, size_t length);
   void applyManualCommand(size_t channel, bool isOn, const char *source);
   bool state(size_t channel) const;
+  const char *operatingMode() const;
   void reportAllStates(bool forceReport = true);
 
 private:

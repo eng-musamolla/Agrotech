@@ -32,6 +32,25 @@ bool wifiConfigured()
          isConfigured(WIFI_PASSWORD, "SET_WIFI_PASSWORD");
 }
 
+bool buildTimeWifiCredentials(WifiCredentials &credentials)
+{
+  if (!wifiConfigured())
+    return false;
+
+  const size_t ssidLength = strlen(WIFI_SSID);
+  const size_t passwordLength = strlen(WIFI_PASSWORD);
+  if (ssidLength == 0 || ssidLength > WifiCredentials::MaxSsidBytes ||
+      passwordLength > WifiCredentials::MaxPasswordBytes)
+    return false;
+
+  credentials = WifiCredentials();
+  credentials.ssidLength = static_cast<uint8_t>(ssidLength);
+  credentials.passwordLength = static_cast<uint8_t>(passwordLength);
+  memcpy(credentials.ssid, WIFI_SSID, ssidLength);
+  memcpy(credentials.password, WIFI_PASSWORD, passwordLength);
+  return validWifiCredentials(credentials);
+}
+
 bool mqttConfigured()
 {
   return isConfigured(MQTT_BROKER_HOST, "SET_MQTT_HOST") &&
@@ -53,7 +72,19 @@ void MqttManager::begin(RelayController &relays)
   activeManager_ = this;
   relays_ = &relays;
 
+  WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
+  wifiCredentialStoreReady_ = wifiCredentialStore_.begin();
+  if (!wifiCredentialStoreReady_)
+  {
+    Serial.println("Wi-Fi credential storage unavailable.");
+  }
+  else if (wifiCredentialStore_.load(activeWifiCredentials_))
+  {
+    storedWifiCredentials_ = true;
+    Serial.println("Restored Wi-Fi credentials from non-volatile storage.");
+  }
+
   // Use the hostname, not a resolved IP, so TLS can verify the certificate SAN.
   mqttClient_.setServer(MQTT_BROKER_HOST, MQTT_BROKER_PORT);
   mqttClient_.setCallback(dispatchMessage);
@@ -76,14 +107,14 @@ void MqttManager::begin(RelayController &relays)
       Serial.println("- Add the broker CA certificate PEM to MQTT_ROOT_CA in include/device_config.local.h.");
   }
 
-  if (wifiConfigured())
+  if (storedWifiCredentials_ || wifiConfigured())
   {
     lastWifiAttempt_ = millis() - WifiRetryIntervalMs;
     maintainWifi();
   }
   else
   {
-    Serial.println("Wi-Fi config incomplete; edit include/device_config.local.h.");
+    Serial.println("Wi-Fi is not configured; provision credentials over authenticated BLE.");
   }
 }
 
@@ -117,6 +148,91 @@ bool MqttManager::wifiConnected() const
 bool MqttManager::connected()
 {
   return mqttClient_.connected();
+}
+
+bool MqttManager::startWifiProvisioning(
+    uint16_t transferId, const WifiCredentials &credentials)
+{
+  if (!validWifiCredentials(credentials))
+  {
+    queueWifiProvisioningStatus(transferId, WifiProvisioningStatus::Error,
+                                WifiProvisioningError::InvalidCredentials);
+    return false;
+  }
+  if (wifiProvisioningAttempt_.active())
+  {
+    queueWifiProvisioningStatus(transferId, WifiProvisioningStatus::Error,
+                                WifiProvisioningError::ProvisioningBusy);
+    return false;
+  }
+  if (!wifiCredentialStoreReady_)
+  {
+    queueWifiProvisioningStatus(transferId, WifiProvisioningStatus::Error,
+                                WifiProvisioningError::StorageFailed);
+    return false;
+  }
+
+  WifiCredentials previous;
+  bool hasPrevious = storedWifiCredentials_;
+  if (storedWifiCredentials_)
+    previous = activeWifiCredentials_;
+  else
+    hasPrevious = buildTimeWifiCredentials(previous);
+
+  if (!wifiProvisioningAttempt_.begin(transferId, credentials, previous,
+                                     hasPrevious, millis()))
+  {
+    queueWifiProvisioningStatus(transferId, WifiProvisioningStatus::Error,
+                                WifiProvisioningError::InvalidCredentials);
+    return false;
+  }
+
+  WiFi.disconnect(false, false);
+  WiFi.begin(credentials.ssid, credentials.password);
+  lastWifiAttempt_ = millis();
+  queueWifiProvisioningStatus(transferId, WifiProvisioningStatus::Connecting);
+  return true;
+}
+
+bool MqttManager::takeWifiProvisioningStatus(
+    WifiProvisioningStatusMessage &status)
+{
+  if (provisioningStatusCount_ == 0)
+    return false;
+
+  status = provisioningStatuses_[provisioningStatusHead_];
+  provisioningStatusHead_ =
+      static_cast<uint8_t>((provisioningStatusHead_ + 1) %
+                           (sizeof(provisioningStatuses_) /
+                            sizeof(provisioningStatuses_[0])));
+  --provisioningStatusCount_;
+  return true;
+}
+
+bool MqttManager::wifiProvisioningInProgress() const
+{
+  return wifiProvisioningAttempt_.active();
+}
+
+void MqttManager::queueWifiProvisioningStatus(
+    uint16_t transferId, WifiProvisioningStatus status,
+    WifiProvisioningError error)
+{
+  const uint8_t capacity =
+      static_cast<uint8_t>(sizeof(provisioningStatuses_) /
+                           sizeof(provisioningStatuses_[0]));
+  if (provisioningStatusCount_ >= capacity)
+  {
+    Serial.println("Wi-Fi provisioning status queue full.");
+    return;
+  }
+
+  const uint8_t index = static_cast<uint8_t>(
+      (provisioningStatusHead_ + provisioningStatusCount_) % capacity);
+  provisioningStatuses_[index].transferId = transferId;
+  provisioningStatuses_[index].status = status;
+  provisioningStatuses_[index].error = error;
+  ++provisioningStatusCount_;
 }
 
 void MqttManager::makeRelayTopic(char *topic, size_t topicSize, size_t channel,
@@ -243,7 +359,35 @@ void MqttManager::maintainWifi()
   }
   wifiWasConnected_ = connectedNow;
 
-  if (!wifiConfigured() || connectedNow)
+  if (wifiProvisioningAttempt_.active())
+  {
+    const WifiProvisioningAttempt::Progress progress =
+        wifiProvisioningAttempt_.update(connectedNow, millis());
+    if (progress == WifiProvisioningAttempt::Progress::CandidateConnected)
+    {
+      const uint16_t transferId = wifiProvisioningAttempt_.transferId();
+      if (!wifiCredentialStore_.save(wifiProvisioningAttempt_.candidate()))
+      {
+        failWifiProvisioning(WifiProvisioningError::StorageFailed);
+        return;
+      }
+
+      activeWifiCredentials_ = wifiProvisioningAttempt_.candidate();
+      storedWifiCredentials_ = true;
+      wifiProvisioningAttempt_.reset();
+      queueWifiProvisioningStatus(transferId, WifiProvisioningStatus::Saved);
+      queueWifiProvisioningStatus(transferId, WifiProvisioningStatus::Connected);
+      return;
+    }
+    if (progress == WifiProvisioningAttempt::Progress::ConnectionTimedOut)
+    {
+      failWifiProvisioning(WifiProvisioningError::ConnectionFailed);
+      return;
+    }
+    return;
+  }
+
+  if ((!storedWifiCredentials_ && !wifiConfigured()) || connectedNow)
     return;
 
   const unsigned long now = millis();
@@ -252,7 +396,28 @@ void MqttManager::maintainWifi()
 
   lastWifiAttempt_ = now;
   Serial.println("Connecting to Wi-Fi...");
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  beginWifiWithCurrentCredentials();
+}
+
+void MqttManager::beginWifiWithCurrentCredentials()
+{
+  if (storedWifiCredentials_)
+    WiFi.begin(activeWifiCredentials_.ssid, activeWifiCredentials_.password);
+  else if (wifiConfigured())
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+}
+
+void MqttManager::failWifiProvisioning(WifiProvisioningError error)
+{
+  const uint16_t transferId = wifiProvisioningAttempt_.transferId();
+  wifiProvisioningAttempt_.reset();
+  WiFi.disconnect(false, false);
+  if (storedWifiCredentials_ || wifiConfigured())
+  {
+    beginWifiWithCurrentCredentials();
+    lastWifiAttempt_ = millis();
+  }
+  queueWifiProvisioningStatus(transferId, WifiProvisioningStatus::Error, error);
 }
 
 void MqttManager::maintainSystemTime()

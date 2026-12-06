@@ -2,6 +2,7 @@
 
 #include "app_types.h"
 #include "relay_controller.h"
+#include "wifi_provisioning.h"
 
 #include <PubSubClient.h>
 #include <WiFiClientSecure.h>
@@ -19,6 +20,10 @@ public:
   void setLatestReadings(const SensorReadings &readings);
   bool wifiConnected() const;
   bool connected();
+  bool startWifiProvisioning(uint16_t transferId,
+                             const WifiCredentials &credentials);
+  bool takeWifiProvisioningStatus(WifiProvisioningStatusMessage &status);
+  bool wifiProvisioningInProgress() const;
   void publishRelayState(size_t channel, bool isOn);
   void publishAllRelayStates();
   void publishTelemetry(const SensorReadings &readings);
@@ -29,6 +34,12 @@ private:
   void maintainWifi();
   void maintainSystemTime();
   void maintainMqtt();
+  void beginWifiWithCurrentCredentials();
+  void failWifiProvisioning(WifiProvisioningError error);
+  void queueWifiProvisioningStatus(uint16_t transferId,
+                                   WifiProvisioningStatus status,
+                                   WifiProvisioningError error =
+                                       WifiProvisioningError::None);
   void publishOnlineStatus();
   void acknowledgeConfig(const char *status);
   void makeRelayTopic(char *topic, size_t topicSize, size_t channel,
@@ -39,6 +50,12 @@ private:
   WiFiClientSecure tlsClient_;
   PubSubClient mqttClient_;
   RelayController *relays_ = nullptr;
+  WifiCredentialStore wifiCredentialStore_;
+  WifiCredentials activeWifiCredentials_;
+  WifiProvisioningAttempt wifiProvisioningAttempt_;
+  WifiProvisioningStatusMessage provisioningStatuses_[16];
+  uint8_t provisioningStatusHead_ = 0;
+  uint8_t provisioningStatusCount_ = 0;
   SensorReadings latestReadings_;
   unsigned long lastWifiAttempt_ = 0;
   unsigned long lastNtpAttempt_ = 0;
@@ -48,6 +65,8 @@ private:
   unsigned long lastTelemetrySkipLog_ = 0;
   bool wifiWasConnected_ = false;
   bool timeSynchronized_ = false;
+  bool storedWifiCredentials_ = false;
+  bool wifiCredentialStoreReady_ = false;
 };
 
 } // namespace agrotech
