@@ -44,7 +44,7 @@ Example:
 ```
 
 Supported auto sensor names are `dht_temp_c`, `humidity_pct`,
-`ds18b20_1_c`, and `ds18b20_2_c`. In auto mode, the relay turns ON at or above
+`ds18b20_1_c`, `ds18b20_2_c`, and `mq137_voltage_v`. In auto mode, the relay turns ON at or above
 `on_above`, turns OFF at or below `off_below`, and retains its current state
 between those thresholds. `on_above` must be greater than `off_below`.
 Unavailable sensor readings cause the configured automatic relay to turn OFF.
@@ -183,8 +183,11 @@ enable the platform's NVS encryption/flash-encryption provisioning.
 
 Characteristic a00a reports exactly `z1`, `z2`, `z3`, `hum`, and `nh3` as
 finite numbers or `null`. Firmware maps `z1` and `z2` to the two DS18B20
-readings, `z3` to DHT22 temperature, and `hum` to DHT22 humidity. This board
-has no ammonia sensor, so `nh3` is `null`. Values are notified when they
+readings, `z3` to DHT22 temperature, `hum` to DHT22 humidity, and `nh3` to
+the MQ137 analog output voltage. An MQ137 on GPIO 34 uses a 30-second warm-up
+and reports `null` until warm-up completes. The output voltage is not a ppm
+concentration until the module has its Rs/R0 response curve calibrated.
+MQ137 voltage values are notified when they
 change and at least every 15 seconds while an authenticated BLE client is
 connected.
 

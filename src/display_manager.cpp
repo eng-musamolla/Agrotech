@@ -128,7 +128,14 @@ void DisplayManager::update(const SensorReadings &readings,
 
     printTemperature("DS1: ", readings.ds18b20_1);
     printTemperature("DS2: ", readings.ds18b20_2);
-    display.println("Sensor readings");
+    display.print("NH3: ");
+    if (isnan(readings.mq137Voltage))
+      display.println("--");
+    else
+    {
+      display.print(readings.mq137Voltage, 2);
+      display.println(" V");
+    }
   }
   else if (page == 1)
   {

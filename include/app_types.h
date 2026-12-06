@@ -12,10 +12,12 @@ struct SensorReadings
   float humidity;
   float ds18b20_1;
   float ds18b20_2;
+  float mq137Voltage;
 
   SensorReadings()
       : dhtTemperature(NAN), humidity(NAN),
-        ds18b20_1(NAN), ds18b20_2(NAN)
+        ds18b20_1(NAN), ds18b20_2(NAN),
+        mq137Voltage(NAN)
   {
   }
 
@@ -31,6 +33,8 @@ struct SensorReadings
       return ds18b20_1;
     case 3:
       return ds18b20_2;
+    case 4:
+      return mq137Voltage;
     default:
       return NAN;
     }

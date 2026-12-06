@@ -381,6 +381,7 @@ void BluetoothManager::updateLocalTelemetry(const SensorReadings &readings,
   char z2[16];
   char z3[16];
   char humidity[16];
+  char mq137Voltage[16];
   const auto formatValue = [](char *output, size_t capacity, float value) {
     if (!isfinite(value))
       snprintf(output, capacity, "null");
@@ -391,11 +392,12 @@ void BluetoothManager::updateLocalTelemetry(const SensorReadings &readings,
   formatValue(z2, sizeof(z2), readings.ds18b20_2);
   formatValue(z3, sizeof(z3), readings.dhtTemperature);
   formatValue(humidity, sizeof(humidity), readings.humidity);
+  formatValue(mq137Voltage, sizeof(mq137Voltage), readings.mq137Voltage);
 
   char value[128];
   snprintf(value, sizeof(value),
-           "{\"z1\":%s,\"z2\":%s,\"z3\":%s,\"hum\":%s,\"nh3\":null}",
-           z1, z2, z3, humidity);
+           "{\"z1\":%s,\"z2\":%s,\"z3\":%s,\"hum\":%s,\"nh3\":%s}",
+           z1, z2, z3, humidity, mq137Voltage);
   const bool changed = strcmp(previousLocalTelemetry_, value) != 0;
   localTelemetryCharacteristic_->setValue(value);
 

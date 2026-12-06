@@ -20,7 +20,8 @@ const char *SensorNames[] = {
     "dht_temp_c",
     "humidity_pct",
     "ds18b20_1_c",
-    "ds18b20_2_c"};
+    "ds18b20_2_c",
+    "mq137_voltage_v"};
 
 #pragma pack(push, 1)
 struct ConfigRecord
