@@ -1,0 +1,106 @@
+name: Firmware release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    env:
+      DEVICE_CONFIG_LOCAL_H: ${{ secrets.DEVICE_CONFIG_LOCAL_H }}
+      OTA_SIGNING_PRIVATE_KEY: ${{ secrets.OTA_SIGNING_PRIVATE_KEY }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install PlatformIO
+        run: python -m pip install platformio
+
+      - name: Prepare release configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$DEVICE_CONFIG_LOCAL_H" ]]; then
+            echo "::error::Set the DEVICE_CONFIG_LOCAL_H repository secret."
+            exit 1
+          fi
+          if [[ -z "$OTA_SIGNING_PRIVATE_KEY" ]]; then
+            echo "::error::Set the OTA_SIGNING_PRIVATE_KEY repository secret."
+            exit 1
+          fi
+
+          version="${GITHUB_REF_NAME#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tags must use vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+
+          printf '%s\n' "$DEVICE_CONFIG_LOCAL_H" > include/device_config.local.h
+          cat > include/firmware_version.h <<EOF
+          #pragma once
+          #define AGROTECH_FIRMWARE_VERSION "$version"
+          #define AGROTECH_FIRMWARE_TARGET "esp32doit-devkit-v1"
+          EOF
+          mkdir -p dist
+
+      - name: Build firmware
+        run: pio run -e esp32doit-devkit-v1
+
+      - name: Sign release manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          target="esp32doit-devkit-v1"
+          image=".pio/build/esp32doit-devkit-v1/firmware.bin"
+          size="$(stat -c '%s' "$image")"
+          sha256="$(sha256sum "$image" | cut -d ' ' -f 1)"
+          key_file="$(mktemp)"
+          trap 'rm -f "$key_file"' EXIT
+          printf '%s\n' "$OTA_SIGNING_PRIVATE_KEY" > "$key_file"
+
+          printf 'agrotech-ota-v1\n%s\n%s\n%s\n%s\n' \
+            "$target" "$version" "$size" "$sha256" > dist/manifest-to-sign.txt
+          openssl dgst -sha256 -sign "$key_file" \
+            -out dist/manifest-signature.bin dist/manifest-to-sign.txt
+          public_key_file="$(mktemp)"
+          trap 'rm -f "$key_file" "$public_key_file"' EXIT
+          python3 - "$public_key_file" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          header = pathlib.Path("include/ota_public_key.h").read_text()
+          fragments = re.findall(r'"([^"]*)"', header)
+          pem = "".join(fragment.replace("\\n", "\n") for fragment in fragments)
+          pathlib.Path(sys.argv[1]).write_text(pem)
+          PY
+          openssl dgst -sha256 -verify "$public_key_file" \
+            -signature dist/manifest-signature.bin dist/manifest-to-sign.txt
+          signature="$(base64 -w 0 dist/manifest-signature.bin)"
+          jq -n \
+            --arg version "$version" \
+            --arg target "$target" \
+            --argjson size "$size" \
+            --arg sha256 "$sha256" \
+            --arg signature "$signature" \
+            '{version:$version,target:$target,size:$size,sha256:$sha256,signature:$signature}' \
+            > dist/firmware.manifest.json
+          cp "$image" dist/firmware.bin
+          rm dist/manifest-to-sign.txt dist/manifest-signature.bin
+
+      - name: Publish GitHub release
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/firmware.bin dist/firmware.manifest.json \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes

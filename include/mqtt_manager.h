@@ -24,6 +24,9 @@ public:
                              const WifiCredentials &credentials);
   bool takeWifiProvisioningStatus(WifiProvisioningStatusMessage &status);
   bool wifiProvisioningInProgress() const;
+  bool takeFirmwareManifest(char *payload, size_t capacity);
+  void publishFirmwareUpdateStatus(const char *status);
+  void disconnectForFirmwareUpdate();
   void publishRelayState(size_t channel, bool isOn);
   void publishAllRelayStates();
   void publishTelemetry(const SensorReadings &readings);
@@ -34,6 +37,7 @@ private:
   void maintainWifi();
   void maintainSystemTime();
   void maintainMqtt();
+  void maintainFirmwareUpdates();
   void beginWifiWithCurrentCredentials();
   void failWifiProvisioning(WifiProvisioningError error);
   void queueWifiProvisioningStatus(uint16_t transferId,
@@ -57,16 +61,22 @@ private:
   uint8_t provisioningStatusHead_ = 0;
   uint8_t provisioningStatusCount_ = 0;
   SensorReadings latestReadings_;
+  char firmwareManifestPayload_[1024] = {};
+  char pendingFirmwareStatus_[96] = {};
   unsigned long lastWifiAttempt_ = 0;
   unsigned long lastNtpAttempt_ = 0;
   unsigned long lastMqttAttempt_ = 0;
   unsigned long lastStatusReport_ = 0;
   unsigned long lastRelayStateReport_ = 0;
   unsigned long lastTelemetrySkipLog_ = 0;
+  unsigned long lastFirmwareCheck_ = 0;
   bool wifiWasConnected_ = false;
   bool timeSynchronized_ = false;
   bool storedWifiCredentials_ = false;
   bool wifiCredentialStoreReady_ = false;
+  bool firmwareManifestPending_ = false;
+  bool firmwareCheckRequested_ = true;
+  bool firmwareCheckStarted_ = false;
 };
 
 } // namespace agrotech

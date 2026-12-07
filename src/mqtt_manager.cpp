@@ -1,6 +1,7 @@
 #include "mqtt_manager.h"
 
 #include "device_config.h"
+#include "firmware_version.h"
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -19,6 +20,9 @@ const unsigned long MqttRetryIntervalMs = 5000;
 const unsigned long NtpRetryIntervalMs = 30000;
 const unsigned long StatusReportIntervalMs = 30000;
 const unsigned long RelayStateReportIntervalMs = 20000;
+const unsigned long FirmwareCheckIntervalMs = 6UL * 60UL * 60UL * 1000UL;
+const unsigned long TlsSocketTimeoutMs = 10000;
+const unsigned long TlsHandshakeTimeoutSeconds = 15;
 const time_t MinimumValidEpochSeconds = 1760000000;
 
 bool isConfigured(const char *value, const char *placeholder)
@@ -88,9 +92,11 @@ void MqttManager::begin(RelayController &relays)
   // Use the hostname, not a resolved IP, so TLS can verify the certificate SAN.
   mqttClient_.setServer(MQTT_BROKER_HOST, MQTT_BROKER_PORT);
   mqttClient_.setCallback(dispatchMessage);
-  mqttClient_.setBufferSize(512);
+  mqttClient_.setBufferSize(1536);
   mqttClient_.setKeepAlive(45);
   mqttClient_.setSocketTimeout(5);
+  tlsClient_.setTimeout(TlsSocketTimeoutMs);
+  tlsClient_.setHandshakeTimeout(TlsHandshakeTimeoutSeconds);
 
   if (mqttConfigured())
     tlsClient_.setCACert(MQTT_ROOT_CA);
@@ -124,6 +130,7 @@ void MqttManager::loop()
   maintainSystemTime();
   maintainMqtt();
   mqttClient_.loop();
+  maintainFirmwareUpdates();
   if (mqttClient_.connected() &&
       millis() - lastRelayStateReport_ >= RelayStateReportIntervalMs)
   {
@@ -212,6 +219,51 @@ bool MqttManager::takeWifiProvisioningStatus(
 bool MqttManager::wifiProvisioningInProgress() const
 {
   return wifiProvisioningAttempt_.active();
+}
+
+bool MqttManager::takeFirmwareManifest(char *payload, size_t capacity)
+{
+  if (!firmwareManifestPending_ || payload == nullptr)
+    return false;
+
+  const size_t length = strlen(firmwareManifestPayload_);
+  if (capacity <= length)
+    return false;
+
+  memcpy(payload, firmwareManifestPayload_, length + 1);
+  firmwareManifestPayload_[0] = '\0';
+  firmwareManifestPending_ = false;
+  return true;
+}
+
+void MqttManager::publishFirmwareUpdateStatus(const char *status)
+{
+  if (status == nullptr || status[0] == '\0')
+    return;
+
+  if (!mqttClient_.connected())
+  {
+    snprintf(pendingFirmwareStatus_, sizeof(pendingFirmwareStatus_), "%s",
+             status);
+    return;
+  }
+
+  char topic[112];
+  snprintf(topic, sizeof(topic), "agrotech/%s/firmware/status",
+           MQTT_DEVICE_ID);
+  if (!mqttClient_.publish(topic, status, false))
+  {
+    snprintf(pendingFirmwareStatus_, sizeof(pendingFirmwareStatus_), "%s",
+             status);
+    Serial.println("Failed to publish firmware update status.");
+  }
+}
+
+void MqttManager::disconnectForFirmwareUpdate()
+{
+  if (mqttClient_.connected())
+    mqttClient_.disconnect();
+  firmwareCheckStarted_ = false;
 }
 
 void MqttManager::queueWifiProvisioningStatus(
@@ -519,9 +571,30 @@ void MqttManager::maintainMqtt()
     return;
   }
 
+  char firmwareManifestTopic[112];
+  snprintf(firmwareManifestTopic, sizeof(firmwareManifestTopic),
+           "agrotech/%s/firmware/manifest", MQTT_DEVICE_ID);
+  if (!mqttClient_.subscribe(firmwareManifestTopic, 1))
+  {
+    Serial.println("Failed to subscribe to firmware manifests.");
+    mqttClient_.disconnect();
+    return;
+  }
+
+  char firmwareNotifyTopic[112];
+  snprintf(firmwareNotifyTopic, sizeof(firmwareNotifyTopic),
+           "agrotech/%s/firmware/notify", MQTT_DEVICE_ID);
+  if (!mqttClient_.subscribe(firmwareNotifyTopic, 1))
+  {
+    Serial.println("Failed to subscribe to firmware update notifications.");
+    mqttClient_.disconnect();
+    return;
+  }
+
   publishOnlineStatus();
   publishAllRelayStates();
   lastRelayStateReport_ = millis();
+  firmwareCheckStarted_ = false;
   Serial.println("MQTT connected; relay command subscription active.");
   Serial.print("Listening for relay commands on ");
   Serial.println(commandTopic);
@@ -548,6 +621,39 @@ void MqttManager::dispatchMessage(char *topic, uint8_t *payload, unsigned int le
 
 void MqttManager::handleMessage(char *topic, uint8_t *payload, unsigned int length)
 {
+  char firmwareManifestTopic[112];
+  snprintf(firmwareManifestTopic, sizeof(firmwareManifestTopic),
+           "agrotech/%s/firmware/manifest", MQTT_DEVICE_ID);
+  if (strcmp(topic, firmwareManifestTopic) == 0)
+  {
+    if (firmwareManifestPending_)
+    {
+      Serial.println("Ignored firmware manifest: one is already pending.");
+      return;
+    }
+    if (length == 0 || length >= sizeof(firmwareManifestPayload_))
+    {
+      Serial.println("Rejected firmware manifest: invalid payload length.");
+      return;
+    }
+    memcpy(firmwareManifestPayload_, payload, length);
+    firmwareManifestPayload_[length] = '\0';
+    firmwareManifestPending_ = true;
+    return;
+  }
+
+  char firmwareNotifyTopic[112];
+  snprintf(firmwareNotifyTopic, sizeof(firmwareNotifyTopic),
+           "agrotech/%s/firmware/notify", MQTT_DEVICE_ID);
+  if (strcmp(topic, firmwareNotifyTopic) == 0)
+  {
+    if (length == 5 && memcmp(payload, "check", 5) == 0)
+      firmwareCheckRequested_ = true;
+    else
+      Serial.println("Rejected firmware notification: expected 'check'.");
+    return;
+  }
+
   char configTopic[96];
   makeConfigTopic(configTopic, sizeof(configTopic));
   if (strcmp(topic, configTopic) == 0)
@@ -586,6 +692,46 @@ void MqttManager::handleMessage(char *topic, uint8_t *payload, unsigned int leng
   }
 
   Serial.println("Ignored MQTT message for an unknown relay topic.");
+}
+
+void MqttManager::maintainFirmwareUpdates()
+{
+  if (!mqttClient_.connected())
+  {
+    firmwareCheckStarted_ = false;
+    return;
+  }
+
+  if (pendingFirmwareStatus_[0] != '\0')
+  {
+    char statusTopic[112];
+    snprintf(statusTopic, sizeof(statusTopic), "agrotech/%s/firmware/status",
+             MQTT_DEVICE_ID);
+    if (mqttClient_.publish(statusTopic, pendingFirmwareStatus_, false))
+      pendingFirmwareStatus_[0] = '\0';
+  }
+
+  const unsigned long now = millis();
+  if (!firmwareCheckRequested_ && firmwareCheckStarted_ &&
+      now - lastFirmwareCheck_ < FirmwareCheckIntervalMs)
+    return;
+
+  char checkTopic[112];
+  snprintf(checkTopic, sizeof(checkTopic), "agrotech/%s/firmware/check",
+           MQTT_DEVICE_ID);
+  char payload[128];
+  snprintf(payload, sizeof(payload),
+           "{\"version\":\"%s\",\"target\":\"%s\"}",
+           AGROTECH_FIRMWARE_VERSION, AGROTECH_FIRMWARE_TARGET);
+  if (!mqttClient_.publish(checkTopic, payload, false))
+  {
+    Serial.println("Failed to publish firmware update check.");
+    return;
+  }
+
+  firmwareCheckRequested_ = false;
+  firmwareCheckStarted_ = true;
+  lastFirmwareCheck_ = now;
 }
 
 } // namespace agrotech

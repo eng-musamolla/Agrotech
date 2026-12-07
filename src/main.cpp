@@ -1,5 +1,6 @@
 #include "bluetooth_manager.h"
 #include "display_manager.h"
+#include "firmware_update.h"
 #include "mqtt_manager.h"
 #include "relay_controller.h"
 #include "sensor_manager.h"
@@ -9,6 +10,7 @@
 #include <freertos/queue.h>
 #include <freertos/task.h>
 #include <math.h>
+#include <string.h>
 
 #ifndef LED_BUILTIN
 #define LED_BUILTIN 2
@@ -24,6 +26,7 @@ QueueHandle_t sensorReadingsQueue = nullptr;
 bool sensorTaskEnabled = false;
 agrotech::BluetoothManager bluetooth;
 agrotech::DisplayManager display;
+agrotech::FirmwareUpdate firmwareUpdate;
 agrotech::MqttManager mqtt;
 agrotech::RelayController relays;
 agrotech::SensorManager sensors;
@@ -167,6 +170,22 @@ void loop()
   display.update(latestReadings, relays, mqtt.wifiConnected(),
                  mqtt.connected(), bluetooth.connected(), bluetooth.passkey(),
                  BluetoothEnabled);
+
+  char firmwareManifest[1024];
+  const bool allRelaysOff = !relays.state(0) && !relays.state(1) &&
+                            !relays.state(2) && !relays.state(3);
+  if (mqtt.takeFirmwareManifest(firmwareManifest, sizeof(firmwareManifest)))
+  {
+    if (!allRelaysOff)
+      mqtt.publishFirmwareUpdateStatus("deferred: relay active");
+    else if (firmwareUpdate.install(
+                 reinterpret_cast<const uint8_t *>(firmwareManifest),
+                 strlen(firmwareManifest), mqtt))
+    {
+      delay(100);
+      ESP.restart();
+    }
+  }
 
   agrotech::SensorReadings newReadings;
   if (sensorTaskEnabled)
