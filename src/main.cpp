@@ -5,6 +5,10 @@
 #include "sensor_manager.h"
 
 #include <Arduino.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/task.h>
+#include <math.h>
 
 #ifndef LED_BUILTIN
 #define LED_BUILTIN 2
@@ -16,6 +20,8 @@ namespace
 const unsigned long SensorIntervalMs = 2000;
 const bool BluetoothEnabled = true;
 
+QueueHandle_t sensorReadingsQueue = nullptr;
+bool sensorTaskEnabled = false;
 agrotech::BluetoothManager bluetooth;
 agrotech::DisplayManager display;
 agrotech::MqttManager mqtt;
@@ -23,6 +29,63 @@ agrotech::RelayController relays;
 agrotech::SensorManager sensors;
 agrotech::SensorReadings latestReadings;
 unsigned long lastSensorRead = 0;
+
+void printTemperature(const char *label, float temperature)
+{
+  Serial.print(label);
+  if (isnan(temperature))
+  {
+    Serial.println("not detected");
+    return;
+  }
+
+  Serial.print(temperature, 1);
+  Serial.println(" C");
+}
+
+void printSensorReadings(const agrotech::SensorReadings &readings)
+{
+  Serial.print("DHT22    : ");
+  if (isnan(readings.dhtTemperature) || isnan(readings.humidity))
+  {
+    Serial.println("read failed");
+  }
+  else
+  {
+    Serial.print(readings.dhtTemperature, 1);
+    Serial.print(" C, ");
+    Serial.print(readings.humidity, 1);
+    Serial.println(" %");
+  }
+
+  printTemperature("Sensor 01: ", readings.ds18b20_1);
+  printTemperature("Sensor 02: ", readings.ds18b20_2);
+  Serial.print("MQ137    : ");
+  if (isnan(readings.mq137Voltage))
+    Serial.println("warming up");
+  else
+  {
+    Serial.print(readings.mq137Voltage, 3);
+    Serial.println(" V");
+  }
+  Serial.println();
+}
+
+void sensorReadTask(void *parameter)
+{
+  agrotech::SensorManager *sensorManager =
+      static_cast<agrotech::SensorManager *>(parameter);
+  TickType_t lastWakeTime = xTaskGetTickCount();
+  const TickType_t interval = pdMS_TO_TICKS(SensorIntervalMs);
+
+  while (true)
+  {
+    vTaskDelayUntil(&lastWakeTime, interval);
+    const agrotech::SensorReadings readings = sensorManager->read();
+    if (xQueueOverwrite(sensorReadingsQueue, &readings) != pdPASS)
+      Serial.println("Failed to queue sensor readings.");
+  }
+}
 
 void onRelayStateChanged(size_t channel, bool isOn)
 {
@@ -73,6 +136,25 @@ void setup()
   }
   mqtt.begin(relays);
 
+  sensorReadingsQueue = xQueueCreate(1, sizeof(agrotech::SensorReadings));
+  if (sensorReadingsQueue == nullptr)
+  {
+    Serial.println(
+        "WARNING: Could not create sensor queue; using loop-based reads.");
+  }
+  else if (xTaskCreate(sensorReadTask, "sensor-read", 4096, &sensors, 1,
+                       nullptr) == pdPASS)
+  {
+    sensorTaskEnabled = true;
+  }
+  else
+  {
+    vQueueDelete(sensorReadingsQueue);
+    sensorReadingsQueue = nullptr;
+    Serial.println(
+        "WARNING: Could not create sensor task; using loop-based reads.");
+  }
+
   Serial.println("Status LED: 1 flash=no Wi-Fi, 2 flashes=Wi-Fi/no MQTT, solid=MQTT connected.");
 }
 
@@ -86,12 +168,23 @@ void loop()
                  mqtt.connected(), bluetooth.connected(), bluetooth.passkey(),
                  BluetoothEnabled);
 
-  const unsigned long now = millis();
-  if (now - lastSensorRead < SensorIntervalMs)
-    return;
-  lastSensorRead = now;
+  agrotech::SensorReadings newReadings;
+  if (sensorTaskEnabled)
+  {
+    if (xQueueReceive(sensorReadingsQueue, &newReadings, 0) != pdTRUE)
+      return;
+  }
+  else
+  {
+    const unsigned long now = millis();
+    if (now - lastSensorRead < SensorIntervalMs)
+      return;
+    lastSensorRead = now;
+    newReadings = sensors.read();
+  }
 
-  latestReadings = sensors.read();
+  latestReadings = newReadings;
+  printSensorReadings(latestReadings);
   mqtt.setLatestReadings(latestReadings);
   relays.evaluateAutomation(latestReadings);
   if (BluetoothEnabled)

@@ -22,19 +22,6 @@ OneWire oneWire(OneWirePin);
 DallasTemperature ds18b20(&oneWire);
 DHT dht(DhtPin, DhtType);
 
-void printTemperature(const char *label, float temperature)
-{
-  Serial.print(label);
-  if (temperature == DEVICE_DISCONNECTED_C)
-  {
-    Serial.println("not detected");
-    return;
-  }
-
-  Serial.print(temperature, 1);
-  Serial.println(" C");
-}
-
 } // namespace
 
 void SensorManager::begin()
@@ -72,30 +59,6 @@ SensorReadings SensorManager::read()
         static_cast<float>(accumulatedMillivolts) / 10000.0f;
   }
 
-  Serial.print("DHT22    : ");
-  if (isnan(readings.dhtTemperature) || isnan(readings.humidity))
-  {
-    Serial.println("read failed");
-  }
-  else
-  {
-    Serial.print(readings.dhtTemperature, 1);
-    Serial.print(" C, ");
-    Serial.print(readings.humidity, 1);
-    Serial.println(" %");
-  }
-
-  printTemperature("Sensor 01: ", temperature1);
-  printTemperature("Sensor 02: ", temperature2);
-  Serial.print("MQ137    : ");
-  if (isnan(readings.mq137Voltage))
-    Serial.println("warming up");
-  else
-  {
-    Serial.print(readings.mq137Voltage, 3);
-    Serial.println(" V");
-  }
-  Serial.println();
   return readings;
 }
 
