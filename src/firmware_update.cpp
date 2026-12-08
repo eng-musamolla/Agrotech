@@ -9,6 +9,7 @@
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
 #include <Update.h>
+#include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <esp_system.h>
 #include <mbedtls/base64.h>
@@ -62,6 +63,23 @@ bool isSha256(const char *value)
       return false;
   }
   return true;
+}
+
+void logHttpsConnectivity()
+{
+  IPAddress address;
+  if (WiFi.hostByName(MQTT_BROKER_HOST, address) != 1)
+  {
+    Serial.printf("HTTPS DNS lookup failed for %s.\n", MQTT_BROKER_HOST);
+    return;
+  }
+
+  Serial.printf("HTTPS host resolved to %s.\n", address.toString().c_str());
+  WiFiClient tcpClient;
+  const bool connected = tcpClient.connect(address, 443);
+  Serial.printf("HTTPS TCP port 443: %s.\n",
+                connected ? "connected" : "unreachable");
+  tcpClient.stop();
 }
 
 } // namespace
@@ -178,8 +196,33 @@ bool FirmwareUpdate::downloadAndInstall(const char *url, uint32_t size,
   const int responseCode = http.GET();
   if (responseCode != HTTP_CODE_OK)
   {
+    if (responseCode < 0)
+      logHttpsConnectivity();
+
+    char message[sizeof(error_)] = {};
+    if (responseCode < 0)
+    {
+      char tlsError[64] = {};
+      const int tlsErrorCode = secureClient.lastError(tlsError, sizeof(tlsError));
+      if (tlsErrorCode != 0)
+      {
+        snprintf(message, sizeof(message), "HTTPS GET %d; TLS %d: %.48s",
+                 responseCode, tlsErrorCode, tlsError);
+      }
+      else
+      {
+        const String detail = HTTPClient::errorToString(responseCode);
+        snprintf(message, sizeof(message), "HTTPS GET %d: %.55s",
+                 responseCode, detail.c_str());
+      }
+    }
+    else
+    {
+      snprintf(message, sizeof(message), "HTTPS GET returned HTTP %d",
+               responseCode);
+    }
     http.end();
-    return fail("HTTPS server did not return status 200");
+    return fail(message);
   }
   if (http.getSize() != static_cast<int>(size))
   {
