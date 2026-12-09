@@ -18,12 +18,15 @@ public:
   void begin();
   NetworkPath update(bool wifiConnected, bool allowCellular);
   bool connected() const;
+  const char *statusName() const;
 
 private:
   bool startModem();
   void serviceModem(unsigned long now);
   bool selectPath(NetworkPath path);
   void stopModem();
+  void powerOnModem();
+  void powerOffModem();
 
   NetworkPath path_ = NetworkPath::Offline;
   unsigned long lastModemAttempt_ = 0;
@@ -35,6 +38,7 @@ private:
   bool configured_ = false;
   bool modemStarted_ = false;
   bool modemInDataMode_ = false;
+  bool wifiAvailableForStatus_ = false;
 };
 
 } // namespace agrotech

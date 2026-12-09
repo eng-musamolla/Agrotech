@@ -103,7 +103,7 @@ void DisplayManager::update(const SensorReadings &readings,
                             const RelayController &relays,
                             const char *networkPath, bool mqttConnected,
                             bool bluetoothConnected, uint32_t pairingPasskey,
-                            bool bluetoothEnabled)
+                            bool bluetoothEnabled, const char *gprsStatus)
 {
   if (!ready_ || millis() - lastUpdate_ < 1000)
     return;
@@ -154,7 +154,9 @@ void DisplayManager::update(const SensorReadings &readings,
   {
     display.print("Net: ");
     display.println(networkPath == nullptr ? "offline" : networkPath);
-    display.print("MQTT: ");
+    display.print("GPRS: ");
+    display.println(gprsStatus == nullptr ? "unknown" : gprsStatus);
+    display.print("MQ: ");
     display.println(mqttConnected ? "connected" : "offline");
     display.print("R1:");
     display.print(relays.state(0) ? "ON" : "OFF");

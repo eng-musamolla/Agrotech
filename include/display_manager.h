@@ -15,7 +15,7 @@ public:
   void update(const SensorReadings &readings, const RelayController &relays,
               const char *networkPath, bool mqttConnected,
               bool bluetoothConnected, uint32_t pairingPasskey,
-              bool bluetoothEnabled);
+              bool bluetoothEnabled, const char *gprsStatus);
 
 private:
   void printTemperature(const char *label, float temperature);

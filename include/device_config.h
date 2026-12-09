@@ -35,3 +35,7 @@ static const char MQTT_ROOT_CA[] = "";
 #ifndef AGROTECH_SIM800L_BAUD
 #define AGROTECH_SIM800L_BAUD 115200
 #endif
+
+#ifndef AGROTECH_SIM800L_PWRKEY_PIN
+#define AGROTECH_SIM800L_PWRKEY_PIN 18
+#endif

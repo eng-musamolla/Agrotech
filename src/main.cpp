@@ -180,7 +180,8 @@ void loop()
   updateStatusLed();
   display.update(latestReadings, relays, mqtt.networkPathName(),
                  mqtt.connected(), bluetooth.connected(),
-                 bluetooth.passkey(), BluetoothEnabled);
+                 bluetooth.passkey(), BluetoothEnabled,
+                 mqtt.cellularStatusName());
 
   char firmwareManifest[1024];
   const bool allRelaysOff = !relays.state(0) && !relays.state(1) &&

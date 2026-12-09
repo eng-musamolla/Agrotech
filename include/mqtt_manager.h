@@ -24,6 +24,7 @@ public:
   bool internetConnected() const;
   bool cellularPathActive() const;
   const char *networkPathName() const;
+  const char *cellularStatusName() const;
   bool connected();
   bool startWifiProvisioning(uint16_t transferId,
                              const WifiCredentials &credentials);

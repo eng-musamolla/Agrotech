@@ -189,6 +189,11 @@ const char *MqttManager::networkPathName() const
   }
 }
 
+const char *MqttManager::cellularStatusName() const
+{
+  return cellularManager_.statusName();
+}
+
 bool MqttManager::connected()
 {
   return mqttClient_.connected();

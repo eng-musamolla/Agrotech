@@ -38,6 +38,7 @@ bool modemPinsValid()
   return modemPinUsable(AGROTECH_SIM800L_TX_PIN) &&
          modemPinUsable(AGROTECH_SIM800L_RX_PIN) &&
          AGROTECH_SIM800L_TX_PIN != AGROTECH_SIM800L_RX_PIN &&
+         modemPinUsable(AGROTECH_SIM800L_PWRKEY_PIN) &&
          AGROTECH_SIM800L_UART_NUM >= 1 &&
          AGROTECH_SIM800L_UART_NUM <= 2;
 }
@@ -55,19 +56,24 @@ void CellularManager::begin()
 
   if (!modemPinsValid())
   {
-    Serial.println("SIM800L fallback disabled; UART pins conflict with board wiring.");
+    Serial.println("SIM800L fallback disabled; UART/PWRKEY pins conflict with board wiring.");
     configured_ = false;
     return;
   }
 
-  Serial.printf("SIM800L GPRS fallback configured on UART%u, TX GPIO%d, RX GPIO%d.\n",
+  pinMode(AGROTECH_SIM800L_PWRKEY_PIN, OUTPUT);
+  digitalWrite(AGROTECH_SIM800L_PWRKEY_PIN, HIGH);
+
+  Serial.printf("SIM800L GPRS fallback configured on UART%u, TX GPIO%d, RX GPIO%d, PWRKEY GPIO%d.\n",
                 static_cast<unsigned int>(AGROTECH_SIM800L_UART_NUM),
-                AGROTECH_SIM800L_TX_PIN, AGROTECH_SIM800L_RX_PIN);
+                AGROTECH_SIM800L_TX_PIN, AGROTECH_SIM800L_RX_PIN,
+                AGROTECH_SIM800L_PWRKEY_PIN);
 }
 
 NetworkPath CellularManager::update(bool wifiConnected, bool allowCellular)
 {
   const unsigned long now = millis();
+  wifiAvailableForStatus_ = wifiConnected;
   serviceModem(now);
   const int wifiRssi = wifiConnected ? WiFi.RSSI() : -127;
   const bool wifiStrong = wifiConnected && wifiRssi >= WeakWifiThresholdDbm;
@@ -132,6 +138,19 @@ bool CellularManager::connected() const
   return modemStarted_ && PPP.connected() && PPP.hasIP();
 }
 
+const char *CellularManager::statusName() const
+{
+  if (!configured_)
+    return "disabled";
+  if (!modemStarted_)
+    return wifiAvailableForStatus_ ? "off" : "retry";
+  if (connected())
+    return "ready";
+  if (modemInDataMode_)
+    return "IP wait";
+  return "waiting";
+}
+
 bool CellularManager::startModem()
 {
   const unsigned long now = millis();
@@ -150,10 +169,12 @@ bool CellularManager::startModem()
 
   PPP.sendAtBurst(true);
   Serial.println("Starting SIM800L PPP modem.");
+  powerOnModem();
   if (!PPP.begin(PPP_MODEM_SIM800, AGROTECH_SIM800L_UART_NUM,
                  AGROTECH_SIM800L_BAUD))
   {
     PPP.end();
+    powerOffModem();
     Serial.println("SIM800L did not respond; will retry.");
     return false;
   }
@@ -261,11 +282,30 @@ void CellularManager::stopModem()
     return;
 
   PPP.end();
+  powerOffModem();
   modemStarted_ = false;
   modemInDataMode_ = false;
   modemLostIpAt_ = 0;
   lastAttachCheck_ = 0;
   Serial.println("SIM800L PPP stopped; Wi-Fi is stable.");
+}
+
+void CellularManager::powerOnModem()
+{
+  Serial.printf("SIM800L PWRKEY GPIO%d: power-on pulse.\n",
+                AGROTECH_SIM800L_PWRKEY_PIN);
+  digitalWrite(AGROTECH_SIM800L_PWRKEY_PIN, LOW);
+  delay(1500);
+  digitalWrite(AGROTECH_SIM800L_PWRKEY_PIN, HIGH);
+}
+
+void CellularManager::powerOffModem()
+{
+  Serial.printf("SIM800L PWRKEY GPIO%d: power-off pulse.\n",
+                AGROTECH_SIM800L_PWRKEY_PIN);
+  digitalWrite(AGROTECH_SIM800L_PWRKEY_PIN, LOW);
+  delay(1500);
+  digitalWrite(AGROTECH_SIM800L_PWRKEY_PIN, HIGH);
 }
 
 } // namespace agrotech
