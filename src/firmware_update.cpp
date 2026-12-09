@@ -8,6 +8,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
+#include <Network.h>
 #include <Update.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
@@ -24,8 +25,10 @@ namespace
 {
 
 const uint32_t MaximumFirmwareSize = 0x1E0000;
-const unsigned long DownloadTimeoutMs = 10000;
-const unsigned long TlsHandshakeTimeoutSeconds = 15;
+const unsigned long WifiDownloadTimeoutMs = 10000;
+const unsigned long CellularDownloadTimeoutMs = 30000;
+const unsigned long WifiTlsHandshakeTimeoutSeconds = 15;
+const unsigned long CellularTlsHandshakeTimeoutSeconds = 60;
 
 bool validVersion(const char *version, unsigned long (&parts)[3])
 {
@@ -68,7 +71,7 @@ bool isSha256(const char *value)
 void logHttpsConnectivity()
 {
   IPAddress address;
-  if (WiFi.hostByName(MQTT_BROKER_HOST, address) != 1)
+  if (Network.hostByName(MQTT_BROKER_HOST, address) != 1)
   {
     Serial.printf("HTTPS DNS lookup failed for %s.\n", MQTT_BROKER_HOST);
     return;
@@ -180,15 +183,22 @@ bool FirmwareUpdate::validateManifest(const uint8_t *payload, size_t length)
 }
 
 bool FirmwareUpdate::downloadAndInstall(const char *url, uint32_t size,
-                                        const char *sha256)
+                                        const char *sha256,
+                                        bool cellularPath)
 {
+  const unsigned long downloadTimeoutMs =
+      cellularPath ? CellularDownloadTimeoutMs : WifiDownloadTimeoutMs;
+  const unsigned long handshakeTimeoutSeconds =
+      cellularPath ? CellularTlsHandshakeTimeoutSeconds
+                   : WifiTlsHandshakeTimeoutSeconds;
+
   WiFiClientSecure secureClient;
   secureClient.setCACert(MQTT_ROOT_CA);
-  secureClient.setTimeout(DownloadTimeoutMs);
-  secureClient.setHandshakeTimeout(TlsHandshakeTimeoutSeconds);
+  secureClient.setTimeout(downloadTimeoutMs);
+  secureClient.setHandshakeTimeout(handshakeTimeoutSeconds);
 
   HTTPClient http;
-  http.setTimeout(DownloadTimeoutMs);
+  http.setTimeout(downloadTimeoutMs);
   http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   if (!http.begin(secureClient, url))
     return fail("could not initialize HTTPS download");
@@ -244,7 +254,7 @@ bool FirmwareUpdate::downloadAndInstall(const char *url, uint32_t size,
   }
 
   Stream *stream = http.getStreamPtr();
-  stream->setTimeout(DownloadTimeoutMs);
+  stream->setTimeout(downloadTimeoutMs);
   const size_t written = Update.writeStream(*stream);
   http.end();
   if (written != size)
@@ -272,7 +282,8 @@ bool FirmwareUpdate::install(const uint8_t *payload, size_t length,
 
   mqtt.publishFirmwareUpdateStatus("downloading");
   mqtt.disconnectForFirmwareUpdate();
-  if (!downloadAndInstall(url_, size_, sha256_))
+  if (!downloadAndInstall(url_, size_, sha256_,
+                          mqtt.cellularPathActive()))
   {
     mqtt.publishFirmwareUpdateStatus(error_);
     return false;

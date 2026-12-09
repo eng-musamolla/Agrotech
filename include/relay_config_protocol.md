@@ -124,7 +124,7 @@ Service UUID: `89e4a001-6f7a-4b2f-9f31-8a4c320a1000`
 | `89e4a004-6f7a-4b2f-9f31-8a4c320a1000` | Encrypted read/notify | DHT22 temperature and humidity, e.g. `29.8,81.7` |
 | `89e4a005-6f7a-4b2f-9f31-8a4c320a1000` | Encrypted read/notify | DS18B20 sensor 1 temperature, e.g. `28.1` |
 | `89e4a006-6f7a-4b2f-9f31-8a4c320a1000` | Encrypted read/notify | DS18B20 sensor 2 temperature, e.g. `28.3` |
-| `89e4a007-6f7a-4b2f-9f31-8a4c320a1000` | Encrypted read/notify | Connectivity, e.g. `WIFI=1,MQTT=0` |
+| `89e4a007-6f7a-4b2f-9f31-8a4c320a1000` | Encrypted read/notify | Connectivity, e.g. `WIFI=0,GPRS=1,MQTT=1` |
 | `89e4a008-6f7a-4b2f-9f31-8a4c320a1000` | Authenticated encrypted write | Versioned Wi-Fi provisioning frames |
 | `89e4a009-6f7a-4b2f-9f31-8a4c320a1000` | Encrypted read/notify | Provisioning status JSON |
 | `89e4a00a-6f7a-4b2f-9f31-8a4c320a1000` | Encrypted read/notify | Local JSON telemetry |
@@ -178,6 +178,83 @@ unchanged. The alternating NVS records are checksummed for integrity; this
 firmware does not enable ESP-IDF NVS/flash encryption, so deployments that
 require credential confidentiality against physical flash extraction must
 enable the platform's NVS encryption/flash-encryption provisioning.
+
+### Changing Wi-Fi credentials from a phone
+
+The firmware already supports changing the Wi-Fi network without USB or an
+OTA release. Use a BLE GATT client such as nRF Connect for Mobile:
+
+1. Open the device's Bluetooth page or Serial Monitor at 9600 baud and note
+   the current six-digit pairing passkey.
+2. Pair with `Agrotech-ESP32` using that passkey, then connect to service
+   `89e4a001-6f7a-4b2f-9f31-8a4c320a1000`.
+3. Subscribe to notifications on characteristic `89e4a009-6f7a-4b2f-9f31-8a4c320a1000`.
+4. Write raw hexadecimal bytes, in order, to characteristic
+   `89e4a008-6f7a-4b2f-9f31-8a4c320a1000`. Use the Start, Data, and Commit
+   frames below, replacing the example SSID/password with the new network.
+5. Wait for `saved` and `connected` on the status characteristic. If the
+   connection attempt fails, the previously saved credentials remain active.
+
+For example only, SSID `farm` and password `password` encode as:
+
+```text
+Start:  01 01 12 34 0E
+Data:   01 02 12 34 00 0E 04 66 61 72 6D 08 70 61 73 73 77 6F 72 64
+Commit: 01 03 12 34
+```
+
+`12 34` is an arbitrary transfer ID for this example. Do not use this sample
+network or password for a real deployment. The transfer frames contain the
+credentials, so only write them to the authenticated, encrypted characteristic
+after pairing with the physical device.
+
+There is no dedicated Wi-Fi setup screen in the companion PWA; a BLE GATT
+client is required for this procedure.
+
+## SIM800L cellular fallback
+
+The firmware uses the ESP32 Arduino PPPoS interface for SIM800L GPRS. MQTT
+and OTA continue to use the ESP32's certificate-verifying TLS clients; the
+firmware does not use the SIM800L's variable, modem-specific SSL mode.
+
+Cellular fallback is disabled until a carrier APN is configured. Add the
+carrier's APN to the ignored `include/device_config.local.h` file:
+
+```cpp
+#define AGROTECH_SIM800L_APN "your-carrier-apn"
+```
+
+This initial configuration supports an APN without separate APN username or
+password. If the carrier requires those, do not add them as arbitrary AT
+commands; confirm the carrier's PPP authentication requirements first.
+
+The default UART2 pins are ESP32 GPIO 17 TX to modem RX and GPIO 16 RX from
+modem TX. The DHT22 data line uses GPIO 32 to free GPIO 16 for UART2. Do not
+use GPIO 1/TXD0 or GPIO 3/RXD0 for the modem; they are shared with USB serial.
+The modem and ESP32 must share ground. Power the SIM800L from a separate supply
+that matches the exact breakout board and can supply 2 A current bursts; do
+not power it from the ESP32 3.3 V output. Use appropriate UART level shifting
+for the module's logic voltage. Some SIM800L boards require a PWRKEY press at
+power-up; this firmware does not control PWRKEY. Disable the SIM PIN before
+use.
+
+The SIM card, modem variant, antenna, carrier, and location must support 2G
+GSM/GPRS. SIM800L does not support LTE, and GPRS availability depends on the
+carrier's current network. Wi-Fi is preferred whenever its RSSI is at least
+-75 dBm. If Wi-Fi is disconnected, cellular registration starts immediately;
+if Wi-Fi is connected but weaker than -75 dBm, the firmware waits 60 seconds
+before starting cellular fallback. It uses GPRS only after PPP obtains an IP
+address. When Wi-Fi becomes strong again, traffic switches back to Wi-Fi and
+the modem is stopped after Wi-Fi stays strong for 60 seconds. A strong Wi-Fi
+link is not replaced just because MQTT is unreachable. MQTT/TLS reconnects on
+each path change, so a short interruption is expected; this is automatic
+failover, not a seamless handoff.
+
+Before a cellular-enabled release, add the same APN definition to the
+`DEVICE_CONFIG_LOCAL_H` GitHub Actions secret. Build and verify the release
+with the modem physically connected before relying on GPRS or attempting OTA
+over 2G. Large firmware downloads can be slow; maintain a stable modem power
+supply and allow enough time for the signed HTTPS transfer.
 
 ### Local monitoring JSON
 

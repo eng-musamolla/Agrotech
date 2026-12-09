@@ -13,8 +13,9 @@ class DisplayManager
 public:
   void begin();
   void update(const SensorReadings &readings, const RelayController &relays,
-              bool wifiConnected, bool mqttConnected, bool bluetoothConnected,
-              uint32_t pairingPasskey, bool bluetoothEnabled);
+              const char *networkPath, bool mqttConnected,
+              bool bluetoothConnected, uint32_t pairingPasskey,
+              bool bluetoothEnabled);
 
 private:
   void printTemperature(const char *label, float temperature);

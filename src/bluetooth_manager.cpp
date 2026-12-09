@@ -299,7 +299,8 @@ void BluetoothManager::loop(const SensorReadings &readings,
     updateRelayStates(relays, false);
     updateTelemetry(readings);
     updateLocalState(relays, false);
-    updateConnectionState(mqtt.wifiConnected(), mqtt.connected(), false);
+    updateConnectionState(mqtt.wifiConnected(), mqtt.cellularConnected(),
+                          mqtt.connected(), false);
   }
 
   if (clientAuthenticated_ != wasAuthenticated_)
@@ -310,11 +311,13 @@ void BluetoothManager::loop(const SensorReadings &readings,
       updateRelayStates(relays, true);
       updateLocalTelemetry(readings, true);
       updateTelemetry(readings);
-      updateConnectionState(mqtt.wifiConnected(), mqtt.connected(), true);
+      updateConnectionState(mqtt.wifiConnected(), mqtt.cellularConnected(),
+                            mqtt.connected(), true);
     }
   }
 
-  updateConnectionState(mqtt.wifiConnected(), mqtt.connected(), true);
+  updateConnectionState(mqtt.wifiConnected(), mqtt.cellularConnected(),
+                        mqtt.connected(), true);
   updateLocalState(relays, false);
 }
 
@@ -441,14 +444,16 @@ void BluetoothManager::updateLocalState(const RelayController &relays,
 }
 
 void BluetoothManager::updateConnectionState(bool wifiConnected,
+                                             bool cellularConnected,
                                              bool mqttConnected, bool notify)
 {
   if (connectionCharacteristic_ == nullptr)
     return;
 
-  char value[24];
-  snprintf(value, sizeof(value), "WIFI=%u,MQTT=%u",
-           wifiConnected ? 1 : 0, mqttConnected ? 1 : 0);
+  char value[40];
+  snprintf(value, sizeof(value), "WIFI=%u,GPRS=%u,MQTT=%u",
+           wifiConnected ? 1 : 0, cellularConnected ? 1 : 0,
+           mqttConnected ? 1 : 0);
   if (strcmp(previousConnectionValue_, value) == 0)
     return;
 

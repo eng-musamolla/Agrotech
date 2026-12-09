@@ -20,7 +20,7 @@ private:
                        uint32_t size, const char *sha256,
                        const char *signature);
   bool downloadAndInstall(const char *url, uint32_t size,
-                          const char *sha256);
+                          const char *sha256, bool cellularPath);
   bool fail(const char *message);
 
   char version_[24] = {};

@@ -98,7 +98,7 @@ void DisplayManager::printTemperature(const char *label, float temperature)
 
 void DisplayManager::update(const SensorReadings &readings,
                             const RelayController &relays,
-                            bool wifiConnected, bool mqttConnected,
+                            const char *networkPath, bool mqttConnected,
                             bool bluetoothConnected, uint32_t pairingPasskey,
                             bool bluetoothEnabled)
 {
@@ -139,8 +139,8 @@ void DisplayManager::update(const SensorReadings &readings,
   }
   else if (page == 1)
   {
-    display.print("WiFi: ");
-    display.println(wifiConnected ? "connected" : "offline");
+    display.print("Net: ");
+    display.println(networkPath == nullptr ? "offline" : networkPath);
     display.print("MQTT: ");
     display.println(mqttConnected ? "connected" : "offline");
     display.print("R1:");

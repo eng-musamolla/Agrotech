@@ -25,7 +25,8 @@ public:
   uint32_t passkey() const;
 
 private:
-  void updateConnectionState(bool wifiConnected, bool mqttConnected, bool notify);
+  void updateConnectionState(bool wifiConnected, bool cellularConnected,
+                             bool mqttConnected, bool notify);
   void updateLocalTelemetry(const SensorReadings &readings, bool forceNotify);
   void updateLocalState(const RelayController &relays, bool forceNotify);
   void processProvisioningEvent(const WifiProvisioningEvent &event,
@@ -62,7 +63,7 @@ private:
   uint16_t provisioningClientTransferId_ = 0;
   uint16_t provisioningConnectionHandle_ = 0xffff;
   bool hasProvisioningClientTransfer_ = false;
-  char previousConnectionValue_[24] = "";
+  char previousConnectionValue_[40] = "";
   char previousLocalTelemetry_[128] = "";
   char previousLocalState_[192] = "";
   unsigned long lastLocalTelemetryNotify_ = 0;

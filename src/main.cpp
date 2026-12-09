@@ -6,6 +6,7 @@
 #include "sensor_manager.h"
 
 #include <Arduino.h>
+#include <esp_system.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
@@ -19,7 +20,7 @@
 namespace
 {
 
-const unsigned long SensorIntervalMs = 2000;
+const unsigned long SensorIntervalMs = 2500;
 const bool BluetoothEnabled = true;
 
 QueueHandle_t sensorReadingsQueue = nullptr;
@@ -107,7 +108,7 @@ void updateStatusLed()
   else
   {
     const unsigned long phase = millis() % 1200;
-    if (mqtt.wifiConnected())
+    if (mqtt.internetConnected())
       ledOn = phase < 120 || (phase >= 240 && phase < 360);
     else
       ledOn = phase < 120;
@@ -121,6 +122,8 @@ void updateStatusLed()
 void setup()
 {
   Serial.begin(9600);
+  Serial.printf("ESP32 reset reason: %d\n",
+                static_cast<int>(esp_reset_reason()));
   pinMode(LED_BUILTIN, OUTPUT);
   digitalWrite(LED_BUILTIN, LOW);
 
@@ -158,7 +161,7 @@ void setup()
         "WARNING: Could not create sensor task; using loop-based reads.");
   }
 
-  Serial.println("Status LED: 1 flash=no Wi-Fi, 2 flashes=Wi-Fi/no MQTT, solid=MQTT connected.");
+  Serial.println("Status LED: 1 flash=offline, 2 flashes=internet/no MQTT, solid=MQTT connected.");
 }
 
 void loop()
@@ -167,9 +170,9 @@ void loop()
   if (BluetoothEnabled)
     bluetooth.loop(latestReadings, relays, mqtt);
   updateStatusLed();
-  display.update(latestReadings, relays, mqtt.wifiConnected(),
-                 mqtt.connected(), bluetooth.connected(), bluetooth.passkey(),
-                 BluetoothEnabled);
+  display.update(latestReadings, relays, mqtt.networkPathName(),
+                 mqtt.connected(), bluetooth.connected(),
+                 bluetooth.passkey(), BluetoothEnabled);
 
   char firmwareManifest[1024];
   const bool allRelaysOff = !relays.state(0) && !relays.state(1) &&

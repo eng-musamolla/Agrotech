@@ -4,6 +4,7 @@
 #include "firmware_version.h"
 
 #include <Arduino.h>
+#include <Network.h>
 #include <WiFi.h>
 #include <esp_heap_caps.h>
 #include <stdio.h>
@@ -15,7 +16,6 @@ namespace agrotech
 namespace
 {
 
-const unsigned long WifiRetryIntervalMs = 10000;
 const unsigned long MqttRetryIntervalMs = 5000;
 const unsigned long NtpRetryIntervalMs = 30000;
 const unsigned long StatusReportIntervalMs = 30000;
@@ -78,6 +78,7 @@ void MqttManager::begin(RelayController &relays)
 
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
+  cellularManager_.begin();
   wifiCredentialStoreReady_ = wifiCredentialStore_.begin();
   if (!wifiCredentialStoreReady_)
   {
@@ -115,7 +116,6 @@ void MqttManager::begin(RelayController &relays)
 
   if (storedWifiCredentials_ || wifiConfigured())
   {
-    lastWifiAttempt_ = millis() - WifiRetryIntervalMs;
     maintainWifi();
   }
   else
@@ -127,6 +127,14 @@ void MqttManager::begin(RelayController &relays)
 void MqttManager::loop()
 {
   maintainWifi();
+  const NetworkPath nextPath = cellularManager_.update(
+      wifiConnected(),
+      !wifiProvisioningAttempt_.active() && mqttConfigured());
+  if (nextPath != networkPath_)
+  {
+    networkPath_ = nextPath;
+    disconnectForNetworkChange();
+  }
   maintainSystemTime();
   maintainMqtt();
   mqttClient_.loop();
@@ -150,6 +158,35 @@ void MqttManager::setLatestReadings(const SensorReadings &readings)
 bool MqttManager::wifiConnected() const
 {
   return WiFi.status() == WL_CONNECTED;
+}
+
+bool MqttManager::cellularConnected() const
+{
+  return cellularManager_.connected();
+}
+
+bool MqttManager::internetConnected() const
+{
+  return networkPath_ != NetworkPath::Offline;
+}
+
+bool MqttManager::cellularPathActive() const
+{
+  return networkPath_ == NetworkPath::Cellular;
+}
+
+const char *MqttManager::networkPathName() const
+{
+  switch (networkPath_)
+  {
+  case NetworkPath::Wifi:
+    return "WiFi";
+  case NetworkPath::Cellular:
+    return "GPRS";
+  case NetworkPath::Offline:
+  default:
+    return "offline";
+  }
 }
 
 bool MqttManager::connected()
@@ -196,7 +233,7 @@ bool MqttManager::startWifiProvisioning(
 
   WiFi.disconnect(false, false);
   WiFi.begin(credentials.ssid, credentials.password);
-  lastWifiAttempt_ = millis();
+  wifiConnectionStarted_ = true;
   queueWifiProvisioningStatus(transferId, WifiProvisioningStatus::Connecting);
   return true;
 }
@@ -264,6 +301,14 @@ void MqttManager::disconnectForFirmwareUpdate()
   if (mqttClient_.connected())
     mqttClient_.disconnect();
   firmwareCheckStarted_ = false;
+}
+
+void MqttManager::disconnectForNetworkChange()
+{
+  if (mqttClient_.connected())
+    mqttClient_.disconnect();
+  firmwareCheckStarted_ = false;
+  Serial.printf("MQTT reconnecting over %s.\n", networkPathName());
 }
 
 void MqttManager::queueWifiProvisioningStatus(
@@ -448,14 +493,10 @@ void MqttManager::maintainWifi()
     return;
   }
 
-  if ((!storedWifiCredentials_ && !wifiConfigured()) || connectedNow)
+  if ((!storedWifiCredentials_ && !wifiConfigured()) || connectedNow ||
+      wifiConnectionStarted_)
     return;
 
-  const unsigned long now = millis();
-  if (now - lastWifiAttempt_ < WifiRetryIntervalMs)
-    return;
-
-  lastWifiAttempt_ = now;
   Serial.println("Connecting to Wi-Fi...");
   beginWifiWithCurrentCredentials();
 }
@@ -463,9 +504,15 @@ void MqttManager::maintainWifi()
 void MqttManager::beginWifiWithCurrentCredentials()
 {
   if (storedWifiCredentials_)
+  {
+    wifiConnectionStarted_ = true;
     WiFi.begin(activeWifiCredentials_.ssid, activeWifiCredentials_.password);
+  }
   else if (wifiConfigured())
+  {
+    wifiConnectionStarted_ = true;
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  }
 }
 
 void MqttManager::failWifiProvisioning(WifiProvisioningError error)
@@ -476,14 +523,13 @@ void MqttManager::failWifiProvisioning(WifiProvisioningError error)
   if (storedWifiCredentials_ || wifiConfigured())
   {
     beginWifiWithCurrentCredentials();
-    lastWifiAttempt_ = millis();
   }
   queueWifiProvisioningStatus(transferId, WifiProvisioningStatus::Error, error);
 }
 
 void MqttManager::maintainSystemTime()
 {
-  if (!wifiConnected())
+  if (!internetConnected())
     return;
 
   const time_t currentTime = time(nullptr);
@@ -513,7 +559,7 @@ void MqttManager::maintainSystemTime()
 
 void MqttManager::maintainMqtt()
 {
-  if (!wifiConnected() || !timeSynchronized_ ||
+  if (!internetConnected() || !timeSynchronized_ ||
       !mqttConfigured() || mqttClient_.connected())
     return;
 
@@ -522,11 +568,18 @@ void MqttManager::maintainMqtt()
     return;
 
   lastMqttAttempt_ = now;
+  const bool cellularPath = cellularPathActive();
+  mqttClient_.setSocketTimeout(cellularPath ? 15 : 5);
+  mqttClient_.setKeepAlive(cellularPath ? 90 : 45);
+  tlsClient_.setTimeout(cellularPath ? 30000 : TlsSocketTimeoutMs);
+  tlsClient_.setHandshakeTimeout(
+      cellularPath ? 60 : TlsHandshakeTimeoutSeconds);
+
   char statusTopic[96];
   snprintf(statusTopic, sizeof(statusTopic), "agrotech/%s/status", MQTT_DEVICE_ID);
 
   IPAddress brokerAddress;
-  if (WiFi.hostByName(MQTT_BROKER_HOST, brokerAddress) != 1)
+  if (Network.hostByName(MQTT_BROKER_HOST, brokerAddress) != 1)
   {
     Serial.printf("MQTT DNS lookup failed for %s.\n", MQTT_BROKER_HOST);
     return;

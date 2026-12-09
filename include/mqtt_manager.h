@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app_types.h"
+#include "cellular_manager.h"
 #include "relay_controller.h"
 #include "wifi_provisioning.h"
 
@@ -19,6 +20,10 @@ public:
   void loop();
   void setLatestReadings(const SensorReadings &readings);
   bool wifiConnected() const;
+  bool cellularConnected() const;
+  bool internetConnected() const;
+  bool cellularPathActive() const;
+  const char *networkPathName() const;
   bool connected();
   bool startWifiProvisioning(uint16_t transferId,
                              const WifiCredentials &credentials);
@@ -38,6 +43,7 @@ private:
   void maintainSystemTime();
   void maintainMqtt();
   void maintainFirmwareUpdates();
+  void disconnectForNetworkChange();
   void beginWifiWithCurrentCredentials();
   void failWifiProvisioning(WifiProvisioningError error);
   void queueWifiProvisioningStatus(uint16_t transferId,
@@ -53,6 +59,8 @@ private:
   static MqttManager *activeManager_;
   WiFiClientSecure tlsClient_;
   PubSubClient mqttClient_;
+  CellularManager cellularManager_;
+  NetworkPath networkPath_ = NetworkPath::Offline;
   RelayController *relays_ = nullptr;
   WifiCredentialStore wifiCredentialStore_;
   WifiCredentials activeWifiCredentials_;
@@ -63,7 +71,6 @@ private:
   SensorReadings latestReadings_;
   char firmwareManifestPayload_[1024] = {};
   char pendingFirmwareStatus_[96] = {};
-  unsigned long lastWifiAttempt_ = 0;
   unsigned long lastNtpAttempt_ = 0;
   unsigned long lastMqttAttempt_ = 0;
   unsigned long lastStatusReport_ = 0;
@@ -71,6 +78,7 @@ private:
   unsigned long lastTelemetrySkipLog_ = 0;
   unsigned long lastFirmwareCheck_ = 0;
   bool wifiWasConnected_ = false;
+  bool wifiConnectionStarted_ = false;
   bool timeSynchronized_ = false;
   bool storedWifiCredentials_ = false;
   bool wifiCredentialStoreReady_ = false;

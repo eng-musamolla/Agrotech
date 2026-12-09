@@ -15,3 +15,23 @@ static const char MQTT_PASSWORD[] = "SET_MQTT_PASSWORD";
 static const char MQTT_DEVICE_ID[] = "SET_MQTT_DEVICE_ID";
 static const char MQTT_ROOT_CA[] = "";
 #endif
+
+#ifndef AGROTECH_SIM800L_APN
+#define AGROTECH_SIM800L_APN ""
+#endif
+
+#ifndef AGROTECH_SIM800L_TX_PIN
+#define AGROTECH_SIM800L_TX_PIN 17
+#endif
+
+#ifndef AGROTECH_SIM800L_RX_PIN
+#define AGROTECH_SIM800L_RX_PIN 16
+#endif
+
+#ifndef AGROTECH_SIM800L_UART_NUM
+#define AGROTECH_SIM800L_UART_NUM 2
+#endif
+
+#ifndef AGROTECH_SIM800L_BAUD
+#define AGROTECH_SIM800L_BAUD 115200
+#endif
