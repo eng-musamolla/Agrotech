@@ -20,6 +20,9 @@ const int ScreenWidth = 128;
 #endif
 const int ScreenHeight = OLED_HEIGHT;
 const int OledReset = -1;
+const unsigned long DisplayCycleSeconds = 24;
+const unsigned long SensorPageSeconds = 18;
+const unsigned long NetworkPageSeconds = 4;
 
 Adafruit_SSD1306 display(ScreenWidth, ScreenHeight, &Wire, OledReset);
 
@@ -106,7 +109,12 @@ void DisplayManager::update(const SensorReadings &readings,
     return;
 
   lastUpdate_ = millis();
-  const uint8_t page = (millis() / 4000) % 3;
+  const unsigned long cyclePosition = (millis() / 1000) % DisplayCycleSeconds;
+  const uint8_t page = cyclePosition < SensorPageSeconds
+                           ? 0
+                           : cyclePosition < SensorPageSeconds + NetworkPageSeconds
+                                 ? 1
+                                 : 2;
   display.clearDisplay();
   display.setCursor(0, 0);
 
@@ -128,13 +136,18 @@ void DisplayManager::update(const SensorReadings &readings,
 
     printTemperature("DS1: ", readings.ds18b20_1);
     printTemperature("DS2: ", readings.ds18b20_2);
-    display.print("NH3: ");
+    display.print("MQ:");
     if (isnan(readings.mq137Voltage))
-      display.println("--");
+      display.print("--");
+    else
+      display.print(readings.mq137Voltage, 2);
+    display.print("V NH3:");
+    if (isnan(readings.nh3Ppm))
+      display.println("--ppm");
     else
     {
-      display.print(readings.mq137Voltage, 2);
-      display.println(" V");
+      display.print(readings.nh3Ppm, 1);
+      display.println("ppm");
     }
   }
   else if (page == 1)

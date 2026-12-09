@@ -72,6 +72,14 @@ void printSensorReadings(const agrotech::SensorReadings &readings)
     Serial.print(readings.mq137Voltage, 3);
     Serial.println(" V");
   }
+  Serial.print("NH3 ppm  : ");
+  if (isnan(readings.nh3Ppm))
+    Serial.println("uncalibrated");
+  else
+  {
+    Serial.print(readings.nh3Ppm, 1);
+    Serial.println(" ppm");
+  }
   Serial.println();
 }
 

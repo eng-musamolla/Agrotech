@@ -399,6 +399,7 @@ void MqttManager::publishTelemetry(const SensorReadings &readings)
   char temperature1Text[16];
   char temperature2Text[16];
   char mq137VoltageText[16];
+  char nh3PpmText[16];
 
   if (isnan(readings.dhtTemperature))
     strcpy(dhtTemperatureText, "null");
@@ -429,13 +430,19 @@ void MqttManager::publishTelemetry(const SensorReadings &readings)
     snprintf(mq137VoltageText, sizeof(mq137VoltageText), "%.3f",
              readings.mq137Voltage);
 
-  char payload[224];
+  if (isnan(readings.nh3Ppm))
+    strcpy(nh3PpmText, "null");
+  else
+    snprintf(nh3PpmText, sizeof(nh3PpmText), "%.1f", readings.nh3Ppm);
+
+  char payload[256];
   snprintf(payload, sizeof(payload),
            "{\"dht_temp_c\":%s,\"humidity_pct\":%s,"
            "\"ds18b20_1_c\":%s,\"ds18b20_2_c\":%s,"
-           "\"mq137_voltage_v\":%s,\"nh3\":%s}",
+           "\"mq137_voltage_v\":%s,\"nh3\":%s,\"nh3_ppm\":%s}",
            dhtTemperatureText, humidityText, temperature1Text,
-           temperature2Text, mq137VoltageText, mq137VoltageText);
+           temperature2Text, mq137VoltageText, mq137VoltageText,
+           nh3PpmText);
 
   char topic[96];
   snprintf(topic, sizeof(topic), "agrotech/%s/telemetry", MQTT_DEVICE_ID);

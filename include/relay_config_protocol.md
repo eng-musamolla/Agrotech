@@ -286,6 +286,12 @@ an ATT MTU sufficient for JSON notifications; the firmware advertises a
 preferred MTU of 185. The chunk format stays within the default 20-byte ATT
 write payload.
 
+MQTT telemetry includes `mq137_voltage_v` as the MQ-137 analog output voltage
+and `nh3_ppm` as a separate nullable ammonia concentration. `nh3_ppm` remains
+`null` until the sensor has been calibrated; the firmware does not infer ppm
+from voltage alone. The legacy `nh3` field continues to mirror the raw voltage
+for compatibility and must not be interpreted as ppm.
+
 ## MQTT TLS requirements
 
 The device connects to `mqtt.amargps.com` on port `8883` using the ISRG Root X1
