@@ -18,6 +18,7 @@ namespace
 
 const unsigned long MqttRetryIntervalMs = 5000;
 const unsigned long NtpRetryIntervalMs = 30000;
+const unsigned long WifiRetryIntervalMs = 30000;
 const unsigned long StatusReportIntervalMs = 30000;
 const unsigned long RelayStateReportIntervalMs = 20000;
 const unsigned long FirmwareCheckIntervalMs = 6UL * 60UL * 60UL * 1000UL;
@@ -138,6 +139,19 @@ void MqttManager::loop()
   maintainSystemTime();
   maintainMqtt();
   mqttClient_.loop();
+  bool smsSent = false;
+  if (cellularManager_.takeSmsTestResult(smsSent))
+    queueSmsTestStatus(smsSent ? "sent" : "failed");
+  if (pendingSmsTestStatus_[0] != '\0' && mqttClient_.connected())
+  {
+    char smsStatusTopic[112];
+    snprintf(smsStatusTopic, sizeof(smsStatusTopic),
+             "agrotech/%s/sms/status", MQTT_DEVICE_ID);
+    if (mqttClient_.publish(smsStatusTopic, pendingSmsTestStatus_, false))
+      pendingSmsTestStatus_[0] = '\0';
+    else
+      Serial.println("Failed to publish SMS test status.");
+  }
   maintainFirmwareUpdates();
   if (mqttClient_.connected() &&
       millis() - lastRelayStateReport_ >= RelayStateReportIntervalMs)
@@ -463,16 +477,39 @@ void MqttManager::publishTelemetry(const SensorReadings &readings)
   Serial.println(payload);
 }
 
+void MqttManager::queueSmsTestStatus(const char *status)
+{
+  if (status == nullptr || status[0] == '\0')
+    return;
+
+  snprintf(pendingSmsTestStatus_, sizeof(pendingSmsTestStatus_), "%s", status);
+}
+
+bool MqttManager::requestSmsTest()
+{
+  if (!cellularManager_.requestSmsTest(AGROTECH_SMS_TEST_NUMBER))
+  {
+    Serial.println("SMS test request rejected: check SIM800L/APN and local recipient configuration.");
+    queueSmsTestStatus("rejected");
+    return false;
+  }
+
+  queueSmsTestStatus("requested");
+  return true;
+}
+
 void MqttManager::maintainWifi()
 {
   const bool connectedNow = wifiConnected();
   if (connectedNow && !wifiWasConnected_)
   {
+    wifiConnectionStarted_ = false;
     Serial.print("Wi-Fi connected; IPv4 address: ");
     Serial.println(WiFi.localIP());
   }
   else if (!connectedNow && wifiWasConnected_)
   {
+    wifiConnectionStarted_ = false;
     Serial.println("Wi-Fi disconnected.");
   }
   wifiWasConnected_ = connectedNow;
@@ -505,8 +542,19 @@ void MqttManager::maintainWifi()
     return;
   }
 
-  if ((!storedWifiCredentials_ && !wifiConfigured()) || connectedNow ||
-      wifiConnectionStarted_)
+  if ((!storedWifiCredentials_ && !wifiConfigured()) || connectedNow)
+    return;
+
+  const unsigned long now = millis();
+  if (wifiConnectionStarted_)
+  {
+    if (now - lastWifiAttempt_ < WifiRetryIntervalMs)
+      return;
+    wifiConnectionStarted_ = false;
+  }
+
+  if (lastWifiAttempt_ != 0 &&
+      now - lastWifiAttempt_ < WifiRetryIntervalMs)
     return;
 
   Serial.println("Connecting to Wi-Fi...");
@@ -515,6 +563,7 @@ void MqttManager::maintainWifi()
 
 void MqttManager::beginWifiWithCurrentCredentials()
 {
+  lastWifiAttempt_ = millis();
   if (storedWifiCredentials_)
   {
     wifiConnectionStarted_ = true;
@@ -656,6 +705,16 @@ void MqttManager::maintainMqtt()
     return;
   }
 
+  char smsTestTopic[112];
+  snprintf(smsTestTopic, sizeof(smsTestTopic), "agrotech/%s/sms/test",
+           MQTT_DEVICE_ID);
+  if (!mqttClient_.subscribe(smsTestTopic, 1))
+  {
+    Serial.println("Failed to subscribe to SMS test requests.");
+    mqttClient_.disconnect();
+    return;
+  }
+
   publishOnlineStatus();
   publishAllRelayStates();
   lastRelayStateReport_ = millis();
@@ -665,6 +724,8 @@ void MqttManager::maintainMqtt()
   Serial.println(commandTopic);
   Serial.print("Listening for relay config on ");
   Serial.println(configTopic);
+  Serial.print("Listening for SMS test requests on ");
+  Serial.println(smsTestTopic);
 }
 
 void MqttManager::acknowledgeConfig(const char *status)
@@ -686,6 +747,22 @@ void MqttManager::dispatchMessage(char *topic, uint8_t *payload, unsigned int le
 
 void MqttManager::handleMessage(char *topic, uint8_t *payload, unsigned int length)
 {
+  char smsTestTopic[112];
+  snprintf(smsTestTopic, sizeof(smsTestTopic), "agrotech/%s/sms/test",
+           MQTT_DEVICE_ID);
+  if (strcmp(topic, smsTestTopic) == 0)
+  {
+    if (length != 4 || memcmp(payload, "SEND", 4) != 0)
+    {
+      Serial.println("Rejected SMS test request: expected SEND.");
+      queueSmsTestStatus("rejected");
+      return;
+    }
+
+    requestSmsTest();
+    return;
+  }
+
   char firmwareManifestTopic[112];
   snprintf(firmwareManifestTopic, sizeof(firmwareManifestTopic),
            "agrotech/%s/firmware/manifest", MQTT_DEVICE_ID);

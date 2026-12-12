@@ -20,6 +20,10 @@ static const char MQTT_ROOT_CA[] = "";
 #define AGROTECH_SIM800L_APN ""
 #endif
 
+#ifndef AGROTECH_SMS_TEST_NUMBER
+#define AGROTECH_SMS_TEST_NUMBER ""
+#endif
+
 #ifndef AGROTECH_SIM800L_TX_PIN
 #define AGROTECH_SIM800L_TX_PIN 17
 #endif

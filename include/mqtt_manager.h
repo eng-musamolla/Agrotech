@@ -36,6 +36,7 @@ public:
   void publishRelayState(size_t channel, bool isOn);
   void publishAllRelayStates();
   void publishTelemetry(const SensorReadings &readings);
+  bool requestSmsTest();
 
 private:
   static void dispatchMessage(char *topic, uint8_t *payload, unsigned int length);
@@ -51,6 +52,7 @@ private:
                                    WifiProvisioningStatus status,
                                    WifiProvisioningError error =
                                        WifiProvisioningError::None);
+  void queueSmsTestStatus(const char *status);
   void publishOnlineStatus();
   void acknowledgeConfig(const char *status);
   void makeRelayTopic(char *topic, size_t topicSize, size_t channel,
@@ -72,12 +74,14 @@ private:
   SensorReadings latestReadings_;
   char firmwareManifestPayload_[1024] = {};
   char pendingFirmwareStatus_[96] = {};
+  char pendingSmsTestStatus_[16] = {};
   unsigned long lastNtpAttempt_ = 0;
   unsigned long lastMqttAttempt_ = 0;
   unsigned long lastStatusReport_ = 0;
   unsigned long lastRelayStateReport_ = 0;
   unsigned long lastTelemetrySkipLog_ = 0;
   unsigned long lastFirmwareCheck_ = 0;
+  unsigned long lastWifiAttempt_ = 0;
   bool wifiWasConnected_ = false;
   bool wifiConnectionStarted_ = false;
   bool timeSynchronized_ = false;

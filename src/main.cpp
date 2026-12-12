@@ -125,6 +125,40 @@ void updateStatusLed()
   digitalWrite(LED_BUILTIN, ledOn ? HIGH : LOW);
 }
 
+void processSerialCommands()
+{
+  static char command[16] = {};
+  static size_t length = 0;
+  static bool overflow = false;
+
+  while (Serial.available() > 0)
+  {
+    const char character = static_cast<char>(Serial.read());
+    if (character == '\r' || character == '\n')
+    {
+      if (!overflow && strcmp(command, "SMS_TEST") == 0)
+      {
+        if (!mqtt.requestSmsTest())
+          Serial.println("SMS_TEST could not be started.");
+      }
+      else if (length > 0 || overflow)
+      {
+        Serial.println("Unknown serial command.");
+      }
+
+      memset(command, 0, sizeof(command));
+      length = 0;
+      overflow = false;
+      continue;
+    }
+
+    if (length + 1 < sizeof(command))
+      command[length++] = character;
+    else
+      overflow = true;
+  }
+}
+
 } // namespace
 
 void setup()
@@ -174,6 +208,7 @@ void setup()
 
 void loop()
 {
+  processSerialCommands();
   mqtt.loop();
   if (BluetoothEnabled)
     bluetooth.loop(latestReadings, relays, mqtt);

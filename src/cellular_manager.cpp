@@ -6,6 +6,8 @@
 #include <Network.h>
 #include <PPP.h>
 #include <WiFi.h>
+#include <stdio.h>
+#include <string.h>
 
 namespace agrotech
 {
@@ -17,6 +19,7 @@ const unsigned long NetworkAttachPollIntervalMs = 10000;
 const unsigned long WeakWifiFallbackDelayMs = 60000;
 const unsigned long WifiStableIntervalMs = 60000;
 const unsigned long PppReconnectDelayMs = 180000;
+const unsigned long SmsTestTimeoutMs = 180000;
 const unsigned long RegistrationDiagnosticsIntervalMs = 30000;
 const int WeakWifiThresholdDbm = -75;
 
@@ -75,6 +78,8 @@ NetworkPath CellularManager::update(bool wifiConnected, bool allowCellular)
   const unsigned long now = millis();
   wifiAvailableForStatus_ = wifiConnected;
   serviceModem(now);
+  if (smsTestPending_ && allowCellular && configured_ && !modemStarted_)
+    startModem();
   const int wifiRssi = wifiConnected ? WiFi.RSSI() : -127;
   const bool wifiStrong = wifiConnected && wifiRssi >= WeakWifiThresholdDbm;
 
@@ -86,7 +91,7 @@ NetworkPath CellularManager::update(bool wifiConnected, bool allowCellular)
 
     selectPath(NetworkPath::Wifi);
 
-    if (path_ == NetworkPath::Wifi && modemStarted_ &&
+    if (path_ == NetworkPath::Wifi && modemStarted_ && !smsTestPending_ &&
         now - wifiStrongSince_ >= WifiStableIntervalMs)
       stopModem();
   }
@@ -104,7 +109,8 @@ NetworkPath CellularManager::update(bool wifiConnected, bool allowCellular)
                       WeakWifiFallbackDelayMs / 1000);
       }
       if (allowCellular && configured_ && !modemStarted_ &&
-          now - wifiWeakSince_ >= WeakWifiFallbackDelayMs)
+          (smsTestPending_ ||
+           now - wifiWeakSince_ >= WeakWifiFallbackDelayMs))
         startModem();
     }
   }
@@ -120,6 +126,7 @@ NetworkPath CellularManager::update(bool wifiConnected, bool allowCellular)
   }
 
   serviceModem(now);
+  serviceSmsTest(now);
   const bool weakWifiFallbackReady =
       wifiConnected && !wifiStrong && wifiWeakSince_ != 0 &&
       now - wifiWeakSince_ >= WeakWifiFallbackDelayMs;
@@ -131,6 +138,64 @@ NetworkPath CellularManager::update(bool wifiConnected, bool allowCellular)
     path_ = NetworkPath::Offline;
 
   return path_;
+}
+
+bool CellularManager::requestSmsTest(const char *number)
+{
+  if (!configured_ || number == nullptr || number[0] == '\0' ||
+      strlen(number) >= sizeof(smsTestNumber_) || smsTestPending_)
+    return false;
+
+  for (const char *character = number; *character != '\0'; ++character)
+  {
+    if (!((*character >= '0' && *character <= '9') || *character == '+' ||
+          *character == '#' || *character == '*'))
+      return false;
+  }
+
+  snprintf(smsTestNumber_, sizeof(smsTestNumber_), "%s", number);
+  smsTestStartedAt_ = millis();
+  smsTestPending_ = true;
+  smsTestResultReady_ = false;
+  Serial.println("SMS test requested; waiting for SIM800L network registration.");
+  return true;
+}
+
+bool CellularManager::takeSmsTestResult(bool &sent)
+{
+  if (!smsTestResultReady_)
+    return false;
+
+  sent = smsTestResultSent_;
+  smsTestResultReady_ = false;
+  return true;
+}
+
+void CellularManager::serviceSmsTest(unsigned long now)
+{
+  if (!smsTestPending_)
+    return;
+
+  if (now - smsTestStartedAt_ >= SmsTestTimeoutMs)
+  {
+    Serial.println("SMS test failed: SIM800L did not become ready within 180 seconds.");
+    smsTestPending_ = false;
+    smsTestResultReady_ = true;
+    smsTestResultSent_ = false;
+    return;
+  }
+
+  if (!modemStarted_ || !modemInDataMode_ || !PPP.attached())
+    return;
+
+  Serial.println("SIM800L registered; sending cellular SMS test.");
+  smsTestResultSent_ =
+      PPP.sms(smsTestNumber_, "Agrotech Farmware: cellular SMS test successful.");
+  Serial.println(smsTestResultSent_ ? "SMS test sent successfully."
+                                    : "SMS test failed: SIM800L rejected the message.");
+  memset(smsTestNumber_, 0, sizeof(smsTestNumber_));
+  smsTestPending_ = false;
+  smsTestResultReady_ = true;
 }
 
 bool CellularManager::connected() const

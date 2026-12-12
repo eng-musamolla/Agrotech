@@ -94,6 +94,18 @@ board saved the config. The acknowledgement has no configuration ID, so
 clients must not attribute an ACK to a specific publish or report the latest
 config as saved based only on an uncorrelated ACK.
 
+## Cellular SMS test
+
+The test recipient is configured in the ignored
+`include/device_config.local.h` file with `AGROTECH_SMS_TEST_NUMBER`. A test
+can be requested either by publishing the non-retained payload `SEND` to
+`agrotech/{deviceId}/sms/test` or by entering `SMS_TEST` followed by Enter in
+the USB serial console. The modem sends one test message after registering on
+the cellular network; it may temporarily start GPRS even while Wi-Fi is
+available. The device publishes `requested`, then `sent` or `failed` to
+`agrotech/{deviceId}/sms/status` when MQTT is connected. Serial logs report
+the modem's progress and send result.
+
 The firmware stores two checksummed configuration records in the ESP32 NVS
 partition and loads the newest valid record at boot. An interrupted or invalid
 record falls back to the previous valid record. If neither record is valid,
